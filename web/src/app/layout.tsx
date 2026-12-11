@@ -16,7 +16,10 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
   return (
     <html lang="en" suppressHydrationWarning className={`${sans.variable} ${mono.variable}`}>
       <body>
-        <RootProvider theme={{ attribute: "class", defaultTheme: "system", enableSystem: true, disableTransitionOnChange: true }}>
+        <RootProvider
+          theme={{ attribute: "class", defaultTheme: "system", enableSystem: true, disableTransitionOnChange: true }}
+          search={{ options: { type: "static" } }}
+        >
           {children}
           <Toaster richColors position="bottom-right" />
         </RootProvider>
