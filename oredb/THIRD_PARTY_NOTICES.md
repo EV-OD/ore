@@ -11,7 +11,10 @@ file says at its top what it was adapted from and under which license.
 | `src/wal/xact.rs` | PostgreSQL REL_14_STABLE to REL_18_STABLE `xactdesc.c` (`ParseCommitRecord`, `ParseAbortRecord`), `xact.h` | PostgreSQL |
 
 Libraries used as ordinary Cargo dependencies (not copied): `postgres`,
-`postgres-protocol`, `bytes`, `crc32c`, `fallible-iterator` (MIT or Apache-2.0).
+`postgres-protocol`, `bytes`, `crc32c`, `fallible-iterator` (MIT or
+Apache-2.0), `zstd` (MIT; it builds the Zstandard library, BSD), and
+`rusqlite` (MIT; with `bundled` it builds SQLite, which is in the public
+domain). Their licenses ship with their sources on crates.io.
 
 ---
 

@@ -244,7 +244,7 @@ impl Table {
         }
         for (key, (page, row)) in fresh {
             if let Some(prev) = self.page_of.get(&key).copied() {
-                if scope.map_or(false, |s| !s.contains(&prev)) {
+                if scope.is_some_and(|s| !s.contains(&prev)) {
                     if let Some(list) = self.pages.get_mut(&prev) {
                         list.retain(|k| k != &key);
                     }
@@ -506,12 +506,11 @@ fn follow_wal(info: &ConnInfo, start: Lsn, db: u32, running_at_start: HashSet<u3
                     }
                 }
             }
-            Some(ReplMessage::Keepalive { reply_requested, .. }) => {
-                if reply_requested {
-                    c.send_status(dec.lsn(), dec.lsn())?;
-                    last_status = Instant::now();
-                }
+            Some(ReplMessage::Keepalive { reply_requested: true, .. }) => {
+                c.send_status(dec.lsn(), dec.lsn())?;
+                last_status = Instant::now();
             }
+            Some(ReplMessage::Keepalive { .. }) => {}
             None => {}
         }
         if last_status.elapsed() > Duration::from_secs(5) {

@@ -172,7 +172,7 @@ impl ReplConnection {
         loop {
             if self.inbuf.len() >= 5 {
                 let len = (&self.inbuf[1..5]).get_i32() as usize;
-                if self.inbuf.len() >= 1 + len {
+                if self.inbuf.len() > len {
                     let tag = self.inbuf[0];
                     let mut msg = self.inbuf.split_to(1 + len);
                     msg.advance(5);

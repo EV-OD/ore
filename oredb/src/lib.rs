@@ -15,6 +15,7 @@ pub mod ffi;
 pub mod lsn;
 pub mod mirror;
 pub mod repl;
+pub mod store;
 pub mod wal;
 
 pub use lsn::Lsn;

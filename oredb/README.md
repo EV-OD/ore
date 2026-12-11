@@ -109,6 +109,102 @@ Code: `src/assay/` (lexer.rs, parser.rs, ast.rs, explain.rs, tests.rs).
 Steps from other languages work as aliases: `filter`, `eval`, `fields`,
 `keep`, `limit`, `summarize`, `order`, and `|>` for `|`.
 
+## Event store (phase 2)
+
+`src/store/` is oredb's storage for logs and events: one node, built for
+large volumes. Queries in Assay don't run on it yet (that's phase 3); today
+you write to it from Rust or the CLI and search it with simple filters.
+
+### How data is written
+
+1. **WAL.** `Store::insert` appends the batch to a write-ahead log and
+   returns only after `fsync`. Concurrent inserters share fsyncs (group
+   commit: one thread syncs everything buffered so far, the others wait).
+2. **Memtable.** The rows go into memory. About every second, or every
+   64 MB, the memtable is written out as a **part**.
+3. **Parts** are immutable files. Rows are sorted by (stream, time) and cut
+   into blocks of 65,536 rows. Each column is encoded on its own (time:
+   varint deltas; stream: run-length; strings: dictionary when values
+   repeat; integers: varint deltas; plus a null bitmap) and compressed with
+   zstd. Each block stores its time range, stream range, min/max of numeric
+   fields, and a **bloom filter** of the tokens of `_msg` and of every
+   `field=value`.
+4. **Catalog.** An SQLite file lists the parts, the stream index (which
+   streams each part holds) and the WAL checkpoint. A flush records the new
+   part and the checkpoint in **one transaction**, so after a crash every
+   acknowledged event is in exactly one place: a part, or the WAL after the
+   checkpoint.
+5. **Merges.** In the background, 8 parts of one level are merged into one
+   part of the next level by a streaming k-way merge (memory: one block per
+   input part). **Retention** drops whole parts older than the limit, and
+   merges drop expired rows.
+
+A `LOCK` file keeps a second process from opening the same store.
+
+### How data is searched
+
+`Store::scan(filter, …)` skips work in this order: parts outside the time
+range or without a matching stream; then blocks whose time range, stream
+range or bloom filter rules them out. Only the remaining blocks are read and
+checked row by row.
+
+### CLI
+
+```bash
+oredb store gen     --dir D --rows 100_000_000      # synthetic access logs (200 instances, 8 services)
+oredb store stats   --dir D
+oredb store scan    --dir D --field trace_id=4660372f9d9be3c7
+oredb store scan    --dir D --word deadlock --since 1h --label service=pay --limit 20
+oredb store compact --dir D                          # run merges now
+```
+
+### Numbers
+
+Measured on an 8-core Apple Silicon Mac. The generated rows are HTTP access
+logs as structured events: a short message plus 8 fields (level, method,
+path, status, took_ms, user, a random 16-hex trace_id, seq). "Raw" means the
+same events written as one logfmt text line each.
+
+| | 5M rows | 100M rows |
+|---|---|---|
+| ingest, acknowledged (4 threads) | 337K rows/s | 268K rows/s (6 min 13 s) |
+| raw size → on disk | 610 MB → 94 MB (6.5×) | 11.9 GB → 1.9 GB (6.2×) |
+| bloom filters, share of disk | 15% | 15% (283 MB) |
+| find one trace_id | 0.08 s (80 of 82 blocks skipped) | 0.31 s (1,539 of 1,547 blocks skipped) |
+| one instance of 200 | 0.36 s (72 of 82 blocks skipped) | 1.9 s (1,499 of 1,547 blocks skipped) |
+| word search, last hour (`deadlock --since 1h`) | 0.43 s (6 of 10 parts skipped) | 10.0 s (28 of 43 parts skipped, 15M rows read) |
+| full scan, no skipping (`status=503`) | 3.0 s (~1.6M rows/s) | 62 s (~1.6M rows/s) |
+
+At 100M rows the process peaked at 2.0 GB of memory (memtables waiting to
+be flushed plus merges running in parallel), and when ingest stopped the
+background merger was still behind (43 parts: 7 at level 0, 33 at level 1,
+3 at level 2); `oredb store compact` finishes that work.
+
+The word search reads every block of the recent parts because "deadlock"
+appears in all of them; a bloom filter only helps for rare words. The full
+scan rate is the same at both sizes, so scan time grows linearly with data.
+
+Compression can't go much above ~7.5× on this data: every row carries about
+10 bytes of randomness (the trace id and user) that no encoding can shrink.
+Real logs repeat more and usually compress better.
+
+**Crash test** (`tests/store_crash.rs`): a child process inserts nonstop
+with tiny flush and merge thresholds and is killed with SIGKILL at random
+moments. Over 25 rounds and 488,800 acknowledged events, none was lost or
+duplicated, and an unacknowledged batch was either fully present or absent.
+
+### Limits of the event store today
+
+- Blocks in a part are sorted by stream first, so each block spans the
+  part's whole time range: time skipping works per part, not per block.
+- Scans run on one thread and decode every column of a block. Phase 3
+  (DataFusion, reading only the columns a query needs) should make full
+  scans much faster.
+- A field column has one type per block: integers mixed with floats become
+  floats, any other mix becomes strings.
+- No query language on top yet: `scan` takes time range, label, word and
+  field=value filters.
+
 ## Limits
 
 - **PostgreSQL versions: 14 to 18**, through one adapter per major version
@@ -140,6 +236,8 @@ src/wal/record.rs   record -> touched blocks, main data (adapted from Neon / Pos
 src/wal/xact.rs     commit/abort/prepared + subtransactions (ported from PostgreSQL)
 src/wal/version.rs  one adapter per PostgreSQL major version (what differs)
 src/assay/          Assay query language: lexer, parser, AST, explain
+src/store/          event store: WAL (log.rs), parts (part.rs), blooms, SQLite catalog, merges (mod.rs)
+tests/store_crash.rs  kill -9 during ingest, check nothing acknowledged is lost
 src/wal/consts.rs   constants shared by all supported versions
 src/mirror.rs       the change capture
 src/ffi.rs          C interface for Ore
