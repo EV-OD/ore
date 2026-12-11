@@ -1,0 +1,241 @@
+---
+title: Syntax reference
+description: Sources, time ranges, search terms, pipeline steps, expressions, aggregates and statements.
+---
+
+<Callout type="info">
+  Everything on this page parses with `oredb assay explain` today. Running
+  queries is planned; see [Status](/docs/assay#status).
+</Callout>
+
+## Shape
+
+```sql
+from <source> [since <duration> | between <t1> and <t2>] [as of <time>]
+| <step>
+| <step>
+```
+
+- A step takes rows in and gives rows out. Steps run in order.
+- `|>` (SQL pipe syntax) works the same as `|`.
+- Comments start with `--` and run to the end of the line.
+- A script holds several statements, separated by `;` or by starting the
+  next statement on a new line.
+- Keywords are `and or not in between is null true false by as asc desc`.
+  To use one as a field name, put it in backquotes: `` `by` ``. Backquotes
+  also allow other characters: `` `user-agent` ``.
+
+## Sources
+
+```sql
+from logs                                   -- every event stream
+from logs{service="api", env!="dev"}        -- streams by label
+from logs{service=~"pay.*"} since 15m       -- label matches a regex
+from pg.public.orders                       -- a mirrored Postgres table (current rows)
+from changes(pg.public.orders) since 1h     -- its INSERT/UPDATE/DELETE stream
+from view errors_5m                         -- a stored view
+from logs, audit                            -- union of sources
+```
+
+Label operators are `=`, `!=`, `=~` (regex) and `!~`. Label values are
+strings and must be quoted.
+
+## Time ranges
+
+```sql
+from logs since 15m
+from logs since all
+from logs between "2026-12-10 09:00" and ago(2h)
+from logs as of "2026-12-10 09:00" | take 5
+```
+
+- An event source with no time range means the **last 1 hour**: a safety
+  net against full scans. `since all` asks for everything.
+- Mirrored tables and views hold current rows, so they get no default range.
+- Durations combine a number and a unit: `ns`, `us`, `ms`, `s`, `m`, `h`,
+  `d`, `w`, and can be chained: `1h30m`.
+
+## Search
+
+`search` is a small sub-language whose terms can be checked against bloom
+filters, block min/max or indexes before rows are read.
+
+```sql
+| search timeout                         -- a word in _msg
+| search time*                           -- a word prefix
+| search "connection refused"            -- a phrase
+| search error -healthcheck              -- AND; a leading - means NOT
+| search (timeout or refused) status:5*  -- OR, groups, field:value, prefix with *
+| search took_ms:>1000 user:"bo"         -- comparisons on fields
+| search trace_id:4bf92f3577b34da6       -- an exact value
+| search msg ~ /time(d)? out/i           -- a regex on a field
+| search path:/api/v1/* -status:200 not (a or b)
+```
+
+| Term | Meaning |
+|---|---|
+| `word` | A token of `_msg`. |
+| `word*` | A token starting with `word`. |
+| `"a phrase"` | The phrase in `_msg`. |
+| `field:value`, `field:"value"` | The field equals the value. `field:val*` is a prefix. |
+| `field:>N`, `:>=`, `:<`, `:<=` | Comparisons. |
+| `field ~ /regex/flags` | A regex match. Flags: `i m s x`. Can't use bloom filters. |
+| `a b`, `a and b` | Both. |
+| `a or b` | Either. |
+| `-a`, `not a` | Not. The `-` must touch the term. |
+| `( … )` | Grouping. |
+
+## Parse
+
+Read-time field extraction. Parsed fields can be used like stored ones.
+
+```sql
+| parse json                                  -- _msg is JSON: its keys become fields
+| parse json from payload                     -- a field holding JSON
+| parse logfmt                                -- key=value pairs
+| parse pattern "<ip> - - [<_>] \"<method> <path> <_>\" <status> <bytes>"
+| parse regex /user=(?P<user>\w+) took=(?P<took>\d+)ms/
+```
+
+In a pattern, `<name>` captures a field and `<_>` skips a part. A regex
+needs named groups.
+
+## Row steps
+
+```sql
+| where status >= 500 and service in ("api", "pay") and not isnull(user)
+| extend slow = took_ms > 1000, day = bin(_time, 1d)
+| project _time, service, status, path          -- keep these columns
+| drop payload                                  -- remove columns
+| rename took_ms as latency
+| dedup trace_id                                -- first row per trace_id
+| sort _time desc
+| take 100
+| sample 1%                                     -- a random sample
+```
+
+| Step | Alias | Does |
+|---|---|---|
+| `where expr` | `filter` | Keep rows where the expression is true. |
+| `extend name = expr, …` | `eval` | Add computed fields. |
+| `project a, b as c, …` | `fields`, `keep` | Keep only these columns. |
+| `drop a, …` | | Remove columns. |
+| `rename a as b, …` | | Rename columns. |
+| `dedup a, …` | | First row per distinct value. |
+| `sort a [asc\|desc], …` | `order` | Sort. |
+| `take n` | `head`, `limit` | Stop after n rows (at least 1). |
+| `sample p%` | | About p percent of rows, more than 0 and at most 100. |
+| `tail` | | Keep running and stream new rows. Must be the last step. |
+
+## Aggregation
+
+```sql
+| stats count() as n, avg(latency), p95(latency), dcount(user), top(path, 5)
+        by service, bin(_time, 5m)
+| timechart 1m count() by status          -- stats … by bin(_time, 1m), status, gaps filled
+| top 10 path by count()                  -- the 10 paths with the highest count
+| patterns _msg                           -- group lines into templates, with counts
+| stats exact dcount(user), exact p99(ms)
+```
+
+`stats` alias: `summarize`. `patterns` with no field uses `_msg`. `top N
+field` without `by` ranks by `count()`.
+
+### Aggregates
+
+| Aggregate | Arguments |
+|---|---|
+| `count()`, `count(x)`, `count(*)` | 0 or 1 |
+| `countif(cond)` | 1 |
+| `sum`, `avg`, `min`, `max`, `stddev`, `variance`, `median` | 1 |
+| `p50` … `p99`, any `pN` up to `p100` | 1 |
+| `percentile(field, 99)` | 2 |
+| `sumif(field, cond)` | 2 |
+| `dcount(field)` | 1 |
+| `top(field)`, `top(field, k)` | 1 or 2 |
+| `first`, `last`, `values`, `any` | 1 |
+| `rate()`, `rate(x)` | 0 or 1 |
+
+`dcount` and the percentiles (`pN`, `median`, `percentile`) are approximate
+by default, using HyperLogLog and t-digest. Put `exact` in front for the
+exact value: `exact dcount(user)`. `exact` on any other aggregate is an
+error, because the others are always exact.
+
+An aggregate's output column is named after it: `count`, `avg_latency`,
+`p95_took_ms`, unless you name it with `as`.
+
+## Joins
+
+```sql
+| lookup pg.public.users on user_id                       -- add the users' columns
+| lookup pg.public.users on user_id project name, plan    -- only some columns
+| join (from changes(pg.public.orders) since 1h) on order_id
+| join kind=left (from pg.public.users | where active) on user_id = id
+```
+
+`lookup` joins a mirrored table on its primary key, or on `left = right`.
+`join` kinds are `inner`, `left`, `right` and `full`.
+
+## Expressions
+
+- Literals: integers, floats, strings in double quotes (escapes `\n \t \r \0 \\ \" \'`),
+  durations, `true`, `false`, `null`, regexes `/…/flags` after `~`, `=~` or `!~`.
+- Fields: `status`, `new.total`, `payload.items[0].sku`, `` `user-agent` ``.
+- Operators, loosest first: `or`; `and`; `not`; comparisons
+  `= != < <= > >= =~ !~`; `+ -`; `* / %`; unary `-`.
+- `x in (a, b)`, `x not in (…)`, `x between a and b`, `x not between a and b`,
+  `x is null`, `x is not null`.
+- Function calls: `bin(_time, 5m)`, `ago(2h)`, `now()`, `isnull(user)`.
+
+Comparisons can't be chained: write `a < b and b < c`. Use `and` and `or`,
+not `&&` and `||`.
+
+## Statements
+
+Besides queries, a script can hold these statements:
+
+```sql
+create view errors_5m as
+from logs | search error | stats count() by service, bin(_time, 5m)
+
+create alert pay_errors
+  every 1m
+  from view errors_5m since 5m | where service = "pay" and count > 100
+  notify ore("on_pay_errors")
+
+insert into logs{service="pos", store="12"} values (now(), "sale", total=12.50, items=3)
+retain logs{env="dev"} 7d
+rollup logs into logs_1h every 1h stats count(), p95(latency) by service, bin(_time, 1h)
+index logs field trace_id
+mirror pg "host=127.0.0.1 port=54322" tables public.orders, public.users
+```
+
+| Statement | Purpose (as designed) |
+|---|---|
+| `create view` | A view kept up to date as data arrives. |
+| `create alert … every … notify ore("fn")` | Run a query on a schedule and call an Ore function with the result rows. |
+| `insert into … values (…)` | Append an event. |
+| `retain source duration` | Drop data older than the duration. |
+| `rollup … into … every … stats …` | Pre-aggregate into time buckets. |
+| `index source field f` | Add an inverted index on a field. |
+| `mirror pg "conninfo" tables …` | Mirror Postgres tables as `pg.<schema>.<table>`. |
+
+## Examples
+
+```sql
+-- slowest endpoints in the last hour
+from logs{service="api"} | parse logfmt | where status < 500
+| stats p95(took_ms) as p95, count() by path | sort p95 desc | take 10
+```
+
+```sql
+from changes(pg.public.sales) since 1d | where _op = "insert"
+| lookup pg.public.stores on new.store_id project name, region
+| stats sum(new.total) as revenue by region, name | sort revenue desc
+```
+
+```sql
+from logs{kind="agent"} | parse json | where event = "tool_call"
+| stats count() as calls, countif(ok = false) as failed, p99(ms) by tool
+| extend fail_rate = failed / calls | sort fail_rate desc
+```

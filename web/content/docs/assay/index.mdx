@@ -1,0 +1,70 @@
+---
+title: Assay
+description: A pipe query language for logs, events and mirrored Postgres tables. What it is, and what is built today.
+---
+
+Assay is oredb's query language. A query starts with a source and passes
+rows through a pipeline of steps, top to bottom:
+
+```sql
+from logs{service="api"} since 1h
+| search timeout -healthcheck
+| parse logfmt
+| stats p95(took_ms), count() by path
+| sort count desc
+| take 10
+```
+
+It borrows from today's log and analytics languages:
+
+| Idea | From |
+|---|---|
+| Pipelines: `from … \| where … \| stats …`, and `\|>` | KQL, SPL, PPL, SQL pipe syntax |
+| Stream selectors with labels: `logs{service="api"}` | LogQL |
+| Bare words, `field:value` and `-word` in `search` | LogsQL, SPL |
+| `parse json`, `parse logfmt`, `parse pattern` | SPL, LogQL |
+| `stats … by bin(_time, 5m)`, `timechart` | KQL, SPL |
+| `patterns` (log-template mining) | PPL, the Drain algorithm |
+
+Step names from those languages work as aliases: `filter`, `eval`,
+`fields`, `keep`, `limit`, `summarize` and `order`.
+
+## Status
+
+<Callout type="warn" title="Queries don't run yet">
+  Today Assay has a **parser** and **`explain`**. You can check a query's
+  syntax and see its plan, but no query runs against data yet.
+</Callout>
+
+| Part | State |
+|---|---|
+| Lexer, parser, syntax tree, error messages with line, column and hints | **Built** (`oredb/src/assay/`) |
+| `oredb assay explain` and the console's `oredb explain` | **Built** |
+| The storage engine it will run on: oredb's [event store](/docs/oredb/event-store) | **Built** (phase 2) |
+| Query execution: search, where, parse, stats, sort, take, timechart on the store, with block pruning | **Planned** (phase 3) |
+| Persisted Postgres tables, `changes()`, `lookup` | **Planned** (phase 4) |
+| `tail`, incremental views, alerts that call Ore | **Planned** (phase 5) |
+| An Ore binding for queries | **Planned** (phase 6) |
+| Object storage, shards, distributed aggregation | **Planned** (phase 7) |
+
+Everything on the [syntax page](/docs/assay/syntax) parses today. The notes
+that `explain` prints describe what the engine is designed to do; they are
+not measurements.
+
+## Data model
+
+Assay queries two kinds of data the same way.
+
+- **Event streams**: logs, agent events, Postgres changes. Append-only.
+  Every event has `_time` (nanoseconds), `_stream` (a small label set like
+  `{service="api", env="prod"}`), `_msg` (the raw text) and any number of
+  fields.
+- **Tables**: the current rows of mirrored Postgres tables. Each mirrored
+  table gives both `pg.public.orders` (current rows) and
+  `changes(pg.public.orders)` (every INSERT, UPDATE and DELETE, with `_op`,
+  `_lsn`, `_xid`, `old.*` and `new.*`).
+
+<Cards>
+  <Card title="Syntax" href="/docs/assay/syntax" description="Sources, time ranges, search, steps, expressions, aggregates and statements." />
+  <Card title="Explain" href="/docs/assay/explain" description="Read the plan and the error messages." />
+</Cards>

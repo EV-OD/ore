@@ -1,0 +1,93 @@
+---
+title: Variables, types and memory
+description: Registers, the four kinds of variables, integer types, memory brackets and bit fields.
+---
+
+## Registers: the portable part
+
+Ore names registers by role, so the same code works on both CPUs.
+
+| Ore | x86-64 | AArch64 | Role |
+|---|---|---|---|
+| `r0`–`r5` | rdi rsi rdx rcx r8 r9 | x0–x5 | arguments, **clobbered by calls** |
+| `r6`–`r11` | rbx r12 r13 r14 r15 rbp | x19–x24 | callee-saved, used for `reg` variables |
+| `sp` | rsp | sp | stack pointer |
+| acc / tmp | rax / r11 (+ r10 scratch) | x9 / x10 (+ x11, x12) | compiler scratch |
+| return | rax | x0 | return value |
+
+`r6` always means the same role on both CPUs. `@rbx` or `@x19` names a real
+register and is only valid on its own CPU, so wrap it in `#[x86]` or
+`#[arm]`. Ore's `r8` is a virtual register (x86 `r13`); the x86 register
+`r8` is written `@r8`.
+
+## Variables
+
+```rust
+reg  i = 0;                 // a callee-saved register (r6..r11), freed at end of block
+reg  c: u8 = 65;            // narrow types truncate on assignment, like hardware
+reg  k in r9 = 1;           // you choose the register
+reg  t in @r15 = 2;         // a physical register (x86 only)
+let  x: u32 = 5;            // 8-byte stack slot: [sp + offset]
+static ticks: u64 = 0;      // .data
+static buf: [u8; 64];       // .bss; `buf` evaluates to its address (*u8)
+static tbl: [u32; 3] = [1, 2, 3];
+const UART = 0x0900_0000;   // compile-time constant, folded into instructions
+```
+
+| Keyword | Lives in | Notes |
+|---|---|---|
+| `reg` | a callee-saved register `r6`–`r11` | Freed at the end of its block. `in r9` or `in @rbx` pins it. |
+| `let` | an 8-byte stack slot | Use when you run out of registers. |
+| `static` | `.data`, or `.bss` without an initializer | Top level only. An array static evaluates to its address. |
+| `const` | nowhere: folded into instructions | |
+
+The compiler never spills. When you run out of `reg` registers it stops
+with an error. Use `{ }` blocks to free registers, or use `let`.
+
+## Types
+
+`u8 u16 u32 u64 i8 i16 i32 i64 *T [T; N]`, plus structs and enums.
+
+Arithmetic is always done on 64-bit registers. Values get narrowed when
+you store them into a narrower variable or memory, or cast them with `as`.
+Signed types select signed instructions: `idiv`/`sdiv`, `sar`/`asr`,
+`jl`/`b.lt`.
+
+There is no floating point.
+
+## Memory: assembly brackets
+
+```rust
+u32[UART] = c;          // explicit width: u8[] u16[] u32[] u64[] (or i8[] ...)
+reg b: u8 = [p];        // p: *u8, so the width comes from the pointer type
+[p + 8] = 0;            // pointer math is in BYTES, like assembly
+x = [table + i * 4];    // table: [u32; N] -> 4-byte load
+```
+
+If the width can't be known, the compiler errors. It never guesses.
+
+## Bit fields
+
+```rust
+v[4..8]              // bits 4..7: x86 shr+and, ARM ubfx x9, x9, #4, #4
+r[8..16] = 0xFF;     // x86 and/or masking, ARM bfi x19, x9, #8, #8
+dev.ctrl[4..12] = 0; // memory: load, mask, merge, store
+```
+
+Bounds are constants, and the upper end is exclusive. `x[3]` is an error:
+memory at an offset is `[x + 3]`.
+
+## Atomics
+
+Atomics work on every target and take 64-bit values.
+
+| Ore | x86 | ARM |
+|---|---|---|
+| `atomic_add(p, v)` → old | `lock xadd` | `ldaxr` / `add` / `stlxr` / `cbnz` retry loop |
+| `atomic_swap(p, v)` → old | `xchg` | `ldaxr` / `stlxr` loop |
+| `atomic_cas(p, expect, new)` → old | `lock cmpxchg` | `ldaxr` / `cmp` / `stlxr` loop |
+| `atomic_load(p)` / `atomic_store(p, v)` | `mov` / `xchg` | `ldar` / `stlr` |
+| `pause()` | `pause` | `yield` |
+
+`std/sync.ore` builds a spinlock from these. See
+[Standard library](/docs/ore/standard-library#sync).

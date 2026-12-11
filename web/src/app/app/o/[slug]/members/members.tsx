@@ -1,0 +1,170 @@
+"use client";
+import { useState } from "react";
+import { UserPlus, Trash2 } from "lucide-react";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ConfirmButton, SecretOnce, useAction } from "@/components/app/kit";
+import { addMember, removeMember, setMemberRoles } from "@/server/actions/org";
+import { ago } from "@/lib/format";
+
+type M = { id: string; role: string; createdAt: string; userId: string; name: string; email: string; banned: boolean | null };
+
+const roleHelp: Record<string, string> = {
+  owner: "everything, including deleting the organization",
+  admin: "everything except deleting the organization",
+  member: "use connections, run read-only SQL, search logs, run Ore",
+  viewer: "search logs",
+};
+
+export function Members({ slug, me, members, roleNames, can }: { slug: string; me: string; members: M[]; roleNames: string[]; can: { add: boolean; update: boolean; remove: boolean } }) {
+  const { run, pending } = useAction();
+  const [adding, setAdding] = useState(false);
+  const [secret, setSecret] = useState<{ email: string; pw: string } | null>(null);
+  return (
+    <>
+      {can.add && (
+        <div className="mb-4 flex justify-end">
+          <Button onClick={() => setAdding(true)}>
+            <UserPlus /> Add member
+          </Button>
+        </div>
+      )}
+      <ul className="divide-y rounded-lg border bg-card">
+        {members.map((m) => (
+          <li key={m.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+            <Avatar className="size-9">
+              <AvatarFallback>{m.name.slice(0, 2).toUpperCase()}</AvatarFallback>
+            </Avatar>
+            <div className="min-w-0 flex-1">
+              <p className="font-medium">
+                {m.name} {m.userId === me && <span className="text-muted-foreground">(you)</span>}
+                {m.banned && <Badge variant="destructive" className="ml-2">suspended</Badge>}
+              </p>
+              <p className="truncate text-sm text-muted-foreground">{m.email} · joined {ago(m.createdAt)}</p>
+            </div>
+            <RolePicker
+              value={m.role.split(",")}
+              options={roleNames}
+              disabled={!can.update || pending}
+              onChange={(r) => run(() => setMemberRoles(slug, m.id, r), "Roles updated")}
+            />
+            {can.remove && m.userId !== me && (
+              <ConfirmButton
+                title={`Remove ${m.name}?`}
+                description="They lose access to this organization at once. Their account stays, and an admin can add them again."
+                confirm="Remove member"
+                onConfirm={() => run(() => removeMember(slug, m.id), "Member removed")}
+              >
+                <Trash2 /> <span className="sr-only">Remove</span>
+              </ConfirmButton>
+            )}
+          </li>
+        ))}
+      </ul>
+      <AddDialog
+        open={adding}
+        onClose={() => setAdding(false)}
+        roleNames={roleNames}
+        onAdd={(email, name, roles) =>
+          run(() => addMember(slug, { email, name, roles }), "Member added", (r) => {
+            setAdding(false);
+            if (r.generatedPassword) setSecret({ email, pw: r.generatedPassword });
+          })
+        }
+        pending={pending}
+      />
+      <SecretOnce
+        secret={secret?.pw ?? null}
+        title="Account created"
+        description={`${secret?.email} had no account, so one was made. Give them this password; it is shown only now. They can change it under Profile.`}
+        onClose={() => setSecret(null)}
+      />
+    </>
+  );
+}
+
+function RolePicker({ value, options, onChange, disabled }: { value: string[]; options: string[]; onChange: (r: string[]) => void; disabled: boolean }) {
+  const [sel, setSel] = useState(value);
+  return (
+    <Popover onOpenChange={(o) => !o && sel.join() !== value.join() && sel.length && onChange(sel)}>
+      <PopoverTrigger
+        disabled={disabled}
+        render={
+          <Button variant="outline" size="sm" className="max-w-56 justify-start">
+            <span className="truncate">{value.join(", ")}</span>
+          </Button>
+        }
+      />
+      <PopoverContent className="w-72" align="end">
+        <p className="mb-2 text-sm font-medium">Roles</p>
+        <div className="space-y-2">
+          {options.map((r) => (
+            <label key={r} className="flex items-start gap-2.5 text-sm">
+              <Checkbox
+                checked={sel.includes(r)}
+                onCheckedChange={(c) => setSel(c ? [...sel, r] : sel.filter((x) => x !== r))}
+                className="mt-0.5"
+              />
+              <span>
+                {r}
+                <span className="block text-xs text-muted-foreground">{roleHelp[r] ?? "custom role"}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        <p className="mt-3 text-xs text-muted-foreground">Changes save when you close this. A member gets every permission of every role they have.</p>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function AddDialog({ open, onClose, roleNames, onAdd, pending }: { open: boolean; onClose: () => void; roleNames: string[]; onAdd: (email: string, name: string, roles: string[]) => void; pending: boolean }) {
+  const [roles, setRoles] = useState(["member"]);
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const f = new FormData(e.currentTarget);
+            onAdd(String(f.get("email")), String(f.get("name") ?? ""), roles);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Add a member</DialogTitle>
+            <DialogDescription>If there is no account for this email yet, one is created and you get a one-time password to hand over.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="m-email">Email</Label>
+            <Input id="m-email" name="email" type="email" required autoFocus />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="m-name">Name (for a new account)</Label>
+            <Input id="m-name" name="name" />
+          </div>
+          <fieldset className="space-y-2">
+            <legend className="mb-1.5 text-sm font-medium">Roles</legend>
+            {roleNames.map((r) => (
+              <label key={r} className="flex items-start gap-2.5 text-sm">
+                <Checkbox checked={roles.includes(r)} onCheckedChange={(c) => setRoles(c ? [...roles, r] : roles.filter((x) => x !== r))} className="mt-0.5" />
+                <span>
+                  {r} <span className="text-muted-foreground">— {roleHelp[r] ?? "custom role"}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          <DialogFooter>
+            <Button type="submit" disabled={pending || !roles.length}>Add member</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}

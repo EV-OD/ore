@@ -1,0 +1,86 @@
+---
+title: Structs, enums and match
+description: Structs as named offsets, hardware register maps, enums, static_assert, and match with jump tables.
+---
+
+## Structs: named offsets
+
+```rust
+struct Point { x: i32, y: i32 }                 // C layout: natural alignment
+struct Node  { value: u64, next: *Node, name: [u8; 8] }
+struct Pl011 { dr: u32 @ 0x00, fr: u32 @ 0x18 } // explicit offsets: a register map
+
+static origin: Point;
+let r: Rect;                         // on the stack
+reg p: *Node = nodes;
+
+origin.x = 3;                        // u32[origin + 0]
+p = p.next;                          // u64[p + 8]   (pointers auto-deref)
+r.max.x - r.min.x                    // nested offsets fold: [x0, #8]
+[p.name] = 'A';                      // array/struct fields evaluate to their address
+&origin.y                            // address of a field
+sizeof(Node)                         // 24
+Rect.color                           // a type + field is just the byte offset: 16
+```
+
+A field access is a memory access at `base + offset`. Nothing more happens.
+
+- Without offsets, fields get C layout with natural alignment.
+- With `@ offset` on each field, the struct describes a block of hardware
+  registers, like a datasheet table.
+- Fields through a pointer dereference automatically.
+- An array or struct field evaluates to its address.
+
+### Memory-mapped I/O
+
+```rust
+const UART0: *Pl011 = 0x0900_0000;
+UART0.dr = c;                        // MMIO: str w9, [0x0900_0000]
+```
+
+`std/io.ore` drives the ARM UART exactly this way.
+
+## Enums
+
+```rust
+enum Op: u8 { Nop, Push, Pop, Add, Halt = 9 }    // Op.Pop == 2, values count up
+```
+
+An enum names integer constants of the given type. Values count up from 0,
+and `= N` sets one explicitly. Use them as `Op.Pop`.
+
+## `static_assert`
+
+```rust
+static_assert(sizeof(Regs) == 4, "register block size");
+```
+
+The condition is checked at compile time; when it is false, compilation
+fails with the message.
+
+## `match`
+
+```rust
+match op {
+    Op.Nop => { }
+    Op.Push => { [top] = [pc]; top += 8; }
+    Op.Halt => break,                 // one-line arm ends with `,`
+    _ => return 1,
+}
+match c {
+    '0'..':' => return 1,             // ranges are half-open, like 0..10 in `for`
+    ' ' | '\t' | '\n' => return 3,    // alternatives
+    _ => return 0,
+}
+```
+
+The compiler picks how to dispatch from the case values, and the assembly
+says which one it used:
+
+- **Jump table** when there are at least 4 cases and they're dense: subtract
+  the minimum, one unsigned bounds check, then `jmp [table + i*8]` on x86 or
+  `ldr x10, [x10, x9, lsl #3]; br x10` on ARM. The table goes in `.rodata`.
+- **Compare chain** otherwise. A big range costs two compares.
+
+Patterns must be constants, and a value matched twice is a compile error.
+`break` and `continue` inside a `match` apply to the enclosing loop.

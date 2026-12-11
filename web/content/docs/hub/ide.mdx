@@ -1,0 +1,136 @@
+---
+title: Ore IDE
+description: Edit Ore in the browser with completion and live errors, read the generated assembly, and run programs in a sandbox.
+---
+
+The **Ore IDE** is a Monaco editor wired to `orec`. It needs `ore:run`.
+Files belong to the organization, so everyone with access works in the same
+workspace.
+
+## Files
+
+- The left panel lists the workspace's files. Names end in `.ore` or
+  `.oml` and may contain folders, like `lib/util.ore`. Each file can be up
+  to 500 KB.
+- Files save as you type, about a second after you stop. **Cmd+S** saves
+  at once.
+- The **entry file** (marked with a star) is the one `orec` compiles; it
+  should contain `fn main() -> u64`. A new workspace starts with
+  `main.ore` as the entry. Click the star icon on another file to make it
+  the entry.
+- Rename and delete files from their row. Deleting can't be undone, and the
+  last file can't be deleted.
+- **Examples** lists the `.ore` files in the Ore repository's `examples/`
+  folder. Clicking one copies it into the workspace as `examples/<name>`.
+
+Imports work as in `orec`: a path is searched next to the importing file,
+then in the Ore `std/` folder, so `import "std/io.ore";` and
+`import "lib/util.ore";` both work.
+
+## Completion, hover and signature help
+
+The editor knows Ore's keywords, types, CPU flags and intrinsics, and every
+function in `std/*.ore`. For standard library functions it reads the `//`
+comment lines right above each `fn` and shows them as documentation.
+
+- **Completion** offers keywords (with a short explanation), types, flags,
+  intrinsics, std functions and snippets.
+- **Hover** over a keyword, intrinsic or std function to see its
+  documentation. For a std function that is its signature, its comment and
+  the file it comes from.
+- **Signature help** shows a std function's parameters while you type its
+  arguments.
+
+Snippets:
+
+| Snippet | Inserts |
+|---|---|
+| `main` | `fn main() -> u64 { … return 0; }` |
+| `fn` | a function with one parameter and a return type |
+| `for`, `while`, `loop` | loops |
+| `if`, `ife` | `if`, `if … else` |
+| `match` | a `match` with one case and `_` |
+| `struct`, `enum` | type definitions |
+| `import` | `import "std/….ore";` with a choice of io, serial, thread, sync, timer, ui, gui, dom, os, pgmirror |
+| `x86`, `arm` | `#[x86] { }`, `#[arm] { }` blocks |
+
+## Live diagnostics
+
+About 0.7 seconds after you stop typing, Ore Hub compiles the entry file
+for the selected target with `orec asm` and turns its `error:` and
+`warning:` lines into red and yellow squiggles. The **Problems** tab lists
+them with `file:line`; click one to jump there. With nothing to report it
+says, for example, `No problems: main.ore compiles for arm-macos.`
+
+`orec` stops at the first error, so you see one error at a time. Warnings,
+such as reading a parameter after a call, appear alongside.
+
+## Run
+
+Choose a target in the toolbar:
+
+| Target | Runs as |
+|---|---|
+| macOS arm64 (native) | `arm-macos`, the default: a native program on the server |
+| AArch64 bare metal (QEMU) | `arm`: a kernel in `qemu-system-aarch64` |
+| x86-64 bare metal (QEMU) | `x86`: a kernel in `qemu-system-x86_64` |
+
+**Run** (or **Cmd+Enter**, or **F5**) saves, then runs
+`orec run <entry> --target <target>` and streams the output into the
+**Output** tab. The last line gives the exit code and time, for example
+`exit code 0 · 0.42 s`. **Stop** ends the run.
+
+### The sandbox
+
+Programs run on the Ore Hub server, so Ore Hub restricts them:
+
+- On macOS, `orec` runs under `sandbox-exec` with a profile that denies
+  network access (Unix sockets are allowed), allows writes only to the
+  build directory and the system temp folders, and denies reading Ore
+  Hub's own folder.
+- `orec` stops the program after **10 seconds** (`--timeout 10`), and Ore
+  Hub kills the whole run, including the build, after **30 seconds**.
+- On a server without `sandbox-exec`, Run is refused unless the operator
+  sets `ORE_RUN_UNSANDBOXED=1`.
+
+Interactive programs (`std/ui.ore`, `std/gui.ore`) can't take keyboard
+input here, and a window opened by `std/gui.ore` would open on the server.
+
+Each run is recorded in the [activity log](/docs/hub/organizations-and-permissions#activity).
+
+## Assembly view
+
+**Assembly** (or **Cmd+Shift+A**) opens the generated assembly for the
+current target beside the editor. `orec` writes each Ore source line as a
+comment above its instructions, like `// main.ore:12 | return a + b;`.
+
+- **Click an assembly line** to open its source file at that line.
+- Moving the cursor in the source highlights that line's instructions in
+  the assembly.
+- The view rebuilds shortly after you edit or change the target.
+
+## Expanded view
+
+**Expanded** shows the source after every `import` has been pasted in,
+the output of `orec expand`. Use it to see what an import or an `.oml`
+file turned into.
+
+## Command palette and shortcuts
+
+**Cmd+P** (Ctrl+P on Windows and Linux) opens the command palette. Type
+to filter:
+
+- **Commands**: Run, Show assembly, Show expanded source, New file, Save
+  all, Make the current file the entry file, and one entry per target;
+- **Files**: open any workspace file;
+- **Standard library**: every std function with its signature and file.
+  Choosing one inserts a call at the cursor.
+
+| Shortcut | Action |
+|---|---|
+| Cmd+Enter or F5 | Run |
+| Cmd+S | Save all |
+| Cmd+P | Command palette |
+| Cmd+Shift+A | Show assembly |
+
+On Windows and Linux, use Ctrl instead of Cmd.

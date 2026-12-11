@@ -1,0 +1,194 @@
+---
+title: Explain
+description: Check an Assay query and read its plan, with real output from oredb assay explain.
+---
+
+`explain` parses a query and prints it back in canonical form, with a note
+on each line that says what the engine is designed to do: which search
+terms can skip blocks, which fields a step adds, and which results are
+approximate. The printed plan is itself valid Assay.
+
+<Callout type="info">
+  Assay queries don't run yet. The notes describe the planned execution
+  on oredb's event store, not a measured run.
+</Callout>
+
+## Running it
+
+From a shell:
+
+```bash title="Terminal"
+oredb assay explain 'from logs | search error | take 5'
+echo 'from logs | search error | take 5' | oredb assay explain -
+```
+
+With `-`, the query or script is read from stdin. A script with several
+statements prints one plan per statement, separated by a blank line.
+
+In Ore Hub, type `oredb explain <query>` in the [console](/docs/hub/console)
+terminal. It needs the `logs:read` permission.
+
+## Reading the plan
+
+```bash title="Terminal"
+oredb assay explain 'from logs{service="api"} | search timeout -healthcheck
+  | parse logfmt | stats p95(took_ms), count() by path | sort count desc | take 10'
+```
+
+```text
+from logs{service="api"}               -- logs: only streams whose labels match (stream index); time: last 1h (the default; `since all` for everything)
+| search timeout -healthcheck          -- skips blocks by bloom filter: timeout; checked per row: -healthcheck
+| parse logfmt                         -- adds a field per key=value in _msg, at read time
+| stats p95(took_ms), count() by path  -- outputs path, p95_took_ms, count; approximate: p95_took_ms ≈ (t-digest) (add `exact` for exact)
+| sort count desc
+| take 10                              -- stops after 10 rows
+```
+
+- **The source line** says which streams are read (all, or only those whose
+  labels match, through the stream index) and the time range, including the
+  1-hour default.
+- **search** sorts its terms into three groups: terms a **bloom filter** can
+  rule out (words, phrases, exact `field:value`), terms **min/max** can rule
+  out (`field:>N` and the like), and terms **checked per row** (exclusions,
+  prefixes, regexes).
+- **parse** and **extend** list the fields they add.
+- **stats**, **timechart** and **top** list their output columns and which
+  of them are approximate.
+
+### Search terms and skipping
+
+```text
+from logs                                                        -- logs: all streams; time: last 1h (the default; `since all` for everything)
+| search (timeout or refused) status:5* took_ms:>1000 user:"bo"  -- skips blocks by bloom filter: (timeout or refused), user:"bo"; by min/max: took_ms:>1000; checked per row: status:5*
+```
+
+`status:5*` is a prefix, so a bloom filter can't help; a regex never can:
+
+```text
+from logs                       -- logs: all streams; time: last 1h (the default; `since all` for everything)
+| search msg ~ /time(d)? out/i  -- checked per row: msg ~ /time(d)? out/i
+| tail                          -- keeps running: streams new matching rows as they arrive
+```
+
+### Aggregates
+
+```text
+from logs                                                                 -- logs: all streams; time: last 1h (the default; `since all` for everything)
+| stats count() as n, avg(latency), p95(latency), dcount(user), top(path, 5) by service, bin(_time, 5m)  -- outputs service, _time, n, avg_latency, p95_latency, dcount_user, top_path; approximate: p95_latency ≈ (t-digest), dcount_user ≈ (HyperLogLog) (add `exact` for exact)
+```
+
+With `exact`, the approximation note goes away:
+
+```text
+from logs                                  -- logs: all streams; time: last 1h (the default; `since all` for everything)
+| stats exact dcount(user), exact p99(ms)  -- outputs dcount_user, p99_ms
+```
+
+### Aliases are printed in canonical form
+
+```bash title="Terminal"
+oredb assay explain 'from logs |> filter status = 500 |> eval x = 1 |> summarize count() by x |> limit 5'
+```
+
+```text
+from logs             -- logs: all streams; time: last 1h (the default; `since all` for everything)
+| where status = 500  -- row filter (comparisons on stored fields also use block min/max)
+| extend x = 1        -- adds x
+| stats count() by x  -- outputs x, count
+| take 5              -- stops after 5 rows
+```
+
+### Postgres tables and joins
+
+```text
+from changes(pg.public.sales) since 1d                          -- changes of pg.public.sales: one row per insert/update/delete; time: last 1d
+| where _op = "insert"                                          -- row filter (comparisons on stored fields also use block min/max)
+| lookup pg.public.stores on new.store_id project name, region  -- hash join with pg.public.stores (current rows) on its primary key
+| stats sum(new.total) as revenue by region, name               -- outputs region, name, revenue
+| sort revenue desc
+```
+
+```text
+from pg.public.orders    -- pg.public.orders: mirrored Postgres table, current rows
+| where qty > 10         -- row filter (comparisons on stored fields also use block min/max)
+| project id, item, qty  -- keeps only these columns (only they are read from disk)
+```
+
+A mirrored table gets no default time range.
+
+### Statements
+
+```text
+create view errors_5m as    -- kept up to date as data arrives (incremental)
+from logs                                   -- logs: all streams; time: last 1h (the default; `since all` for everything)
+| search error                              -- skips blocks by bloom filter: error
+| stats count() by service, bin(_time, 5m)  -- outputs service, _time, count
+```
+
+```text
+create alert pay_errors every 1m    -- runs every 1m
+from view errors_5m since 5m             -- view errors_5m: precomputed rows; time: last 5m
+| where service = "pay" and count > 100  -- row filter (comparisons on stored fields also use block min/max)
+notify ore("on_pay_errors")    -- calls this Ore function with the result rows, when there are any
+```
+
+```text
+retain logs{env="dev"} 7d    -- drops whole parts older than 7d
+
+index logs field trace_id    -- adds an inverted index on trace_id to new parts; exact trace_id:value lookups skip to matching rows
+
+mirror pg "host=127.0.0.1 port=54322" tables public.orders, public.users    -- follows the standby's physical WAL; each table becomes pg.<schema>.<table> and changes(pg.<schema>.<table>)
+```
+
+## Errors
+
+A query that doesn't parse prints the line and column, the source line with
+a caret under the problem, and usually a hint. The exit code is 1.
+
+```text
+error at 1:13: unknown step `fliter`
+1 | from logs | fliter x > 1
+                ^^^^^^
+hint: did you mean `filter` (same as `where`)?
+```
+
+```text
+error at 3:16: expected `|` or the end of the query, found `bye`
+3 | | stats avg(y) bye z
+                   ^^^
+hint: did you mean `by`?
+```
+
+```text
+error at 1:19: unknown aggregate `cnt`
+1 | from logs | stats cnt()
+                      ^^^
+hint: did you mean `count`?
+```
+
+```text
+error at 1:17: a duration needs a unit after `since`
+1 | from logs since 5
+                    ^
+hint: e.g. 5m, 5h or 5d
+```
+
+```text
+error at 1:19: label values are strings, found `api`
+1 | from logs{service=api}
+                      ^^^
+hint: e.g. service="api"
+```
+
+```text
+error at 1:25: comparisons can't be chained (`<` after a comparison)
+1 | from logs | where a < b < c
+                            ^
+hint: join them with `and`, e.g. a < b and b < c
+```
+
+Other checks include: a missing `|` between steps, `tail` that isn't the
+last step, `take 0`, `sample` above 100% or without `%`, a pattern or regex
+in `parse` that captures no fields, `exact` on an aggregate that is always
+exact, the wrong number of aggregate arguments, unknown join kinds, unknown
+string escapes, and `&` or `#` where `and` or `--` was meant.

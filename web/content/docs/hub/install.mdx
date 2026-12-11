@@ -1,0 +1,147 @@
+---
+title: Install Ore Hub
+description: Run Ore Hub locally with its own PostgreSQL database and the orec and oredb binaries.
+---
+
+Ore Hub lives in `web/` inside the Ore repository. It needs three things
+besides Node.js and pnpm:
+
+- a PostgreSQL server for its own data (users, organizations, connections,
+  files, activity). `dev/db.sh` starts one from Homebrew's `postgresql@16`;
+- the `orec` release binary, for the IDE;
+- the `oredb` release binary, for the console's oredb commands and for log
+  search and ingest.
+
+## Steps
+
+<Steps>
+<Step>
+
+### Build orec and oredb
+
+From the repository root:
+
+```bash title="Terminal"
+cargo build --release              # target/release/orec
+cd oredb && cargo build --release  # oredb/target/release/oredb
+```
+
+On macOS, Ore itself needs `brew install rust llvm lld qemu`. QEMU is only
+needed to run the bare-metal targets.
+
+</Step>
+<Step>
+
+### Start the database
+
+```bash title="Terminal"
+cd web
+pnpm install
+dev/db.sh start
+```
+
+```text
+Ore Hub database on 127.0.0.1:54400 (postgres://orehub:orehub@127.0.0.1:54400/orehub)
+```
+
+The first `start` runs `initdb` in `web/.pgdata`, then creates the `orehub`
+role and database. `dev/db.sh stop`, `status` and `psql` do what their names
+say. `pnpm db:start` runs the same script. To use another PostgreSQL build,
+set `PGVER` (default `16`) or `PGBIN`. To use another port, set `HUB_PGPORT`
+(default `54400`).
+
+</Step>
+<Step>
+
+### Create `.env.local`
+
+```bash title="Terminal"
+cp .env.example .env.local
+openssl rand -base64 32   # once for BETTER_AUTH_SECRET
+openssl rand -base64 32   # once for CONNECTION_KEY
+```
+
+```bash title=".env.local"
+DATABASE_URL=postgres://orehub:orehub@127.0.0.1:54400/orehub
+BETTER_AUTH_SECRET=generate-with-openssl-rand-base64-32
+BETTER_AUTH_URL=http://localhost:3000
+CONNECTION_KEY=generate-with-openssl-rand-base64-32
+ORE_HOME=/path/to/ore
+HUB_DATA=/path/to/ore/web/.data
+```
+
+| Variable | Meaning |
+|---|---|
+| `DATABASE_URL` | Ore Hub's own database. |
+| `BETTER_AUTH_SECRET` | Signs sessions. |
+| `BETTER_AUTH_URL` | The address people use to open Ore Hub. |
+| `CONNECTION_KEY` | 32 bytes, base64. Encrypts saved database passwords with AES-256-GCM. If you change it, saved passwords can't be decrypted. |
+| `ORE_HOME` | The Ore repository. Ore Hub finds `std/`, `examples/`, `target/release/orec` and `oredb/target/release/oredb` there. Defaults to the parent of the folder Ore Hub runs in. |
+| `HUB_DATA` | Where each organization's log store lives. Defaults to `web/.data`. |
+
+You can also set `OREC_BIN` and `OREDB_BIN` to point at the binaries
+directly, and `ORE_RUN_UNSANDBOXED=1` to allow running Ore programs on a
+server without macOS `sandbox-exec` (see [Ore IDE](/docs/hub/ide#the-sandbox)).
+
+</Step>
+<Step>
+
+### Create the tables
+
+```bash title="Terminal"
+pnpm db:push
+```
+
+This runs `drizzle-kit push --force` against `DATABASE_URL`.
+
+</Step>
+<Step>
+
+### Load demo data (optional)
+
+```bash title="Terminal"
+pnpm seed
+```
+
+The seed script creates:
+
+- a super admin, `admin@orehub.test`;
+- an organization **Acme** (`/app/o/acme`) with `ada@acme.test` as its
+  `owner` and `max@acme.test` as a `member`;
+- an environment `local` with two read-only connections to oredb's test
+  cluster: `pg16 primary` (port 54321) and `pg16 standby` (port 54322, replication allowed);
+- 200,000 generated log events over the last 6 hours in 40 streams, in Acme's log store.
+
+Passwords are generated and written to `web/.dev-accounts`, which is
+gitignored. Running the seed again does nothing if the data exists.
+
+The connections only work while the test cluster runs:
+
+```bash title="Terminal"
+../oredb/testenv/pg.sh up
+```
+
+</Step>
+<Step>
+
+### Start Ore Hub
+
+```bash title="Terminal"
+pnpm dev
+```
+
+Open `http://localhost:3000`. If you skipped the seed, there are no
+accounts yet, so `/login` sends you to `/setup`. The account you create
+there (password at least 8 characters) becomes the super admin. After that,
+`/setup` redirects to `/login`.
+
+</Step>
+</Steps>
+
+## Other scripts
+
+| Script | Runs |
+|---|---|
+| `pnpm build` / `pnpm start` | `next build` / `next start` |
+| `pnpm typecheck` | `tsc --noEmit` |
+| `pnpm lint` | `eslint` |

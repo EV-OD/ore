@@ -1,0 +1,74 @@
+---
+title: Compiler CLI
+description: orec's commands, targets, options and output folders.
+---
+
+```text
+orec — compiler for Ore, a language one step above assembly
+
+USAGE:
+    orec expand <file.ore>                     show the source after imports are pasted in
+    orec asm    <file.ore> --target T          print the generated assembly
+    orec build  <file.ore> --target T          build a bootable QEMU image / a macOS program
+    orec run    <file.ore> --target T          build, then boot it in QEMU / run it natively
+
+TARGETS:
+    x86         bare-metal x86-64, boots in qemu-system-x86_64   (default)
+    arm         bare-metal AArch64, boots in qemu-system-aarch64
+    arm-macos   a native macOS arm64 program (syscalls, threads)
+
+OPTIONS:
+    -t, --target <T>         target (see above)
+    -I <dir>                 extra directory to search for imports
+    -o <dir>                 output directory for build/run (default: ore-out/<name>-<target>)
+    --timeout <secs>         run: stop the program after this long (0 = never;
+                             default: 10 for QEMU targets, none for arm-macos)
+
+The program's `fn main() -> u64` return value becomes the process exit code.
+```
+
+`orec -h` or `orec --help` prints this text.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `orec expand file.ore` | Print the source after every `import` is pasted in, with `>>> import` markers. Takes no target. |
+| `orec asm file.ore --target T` | Print the generated GNU assembly: Intel syntax on x86-64. Every Ore line appears as a comment above its instructions, and each function lists its parameters' registers and the callee-saved registers it saves. |
+| `orec build file.ore --target T` | Build a bootable image (`.bin` for x86, `.elf` for arm) or a macOS program into the output folder. |
+| `orec run file.ore --target T` | Build, then boot the image in QEMU or run the program natively. The exit code of `main` becomes orec's exit code. |
+
+`file` can also be an `.oml` file. The root `.oml` gets a generated `main`.
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `-t`, `--target` | `x86` (default), `arm` or `arm-macos`. Anything else is an error: ``unknown target `x` (use x86, arm or arm-macos)``. |
+| `-I dir` | Search `dir` for imports, after the importing file's folder. Can be repeated. |
+| `-o dir` | Where `build` and `run` write their files. Default: `ore-out/<name>-<target>`. |
+| `--timeout secs` | For `run`: stop the program after this many seconds. `0` means never. Default: 10 on QEMU targets, no limit on `arm-macos`. If given twice, the last one wins. |
+
+For `examples/hello.ore --target x86`, the output folder holds
+`boot.s`, `boot.o`, `hello.s`, `hello.o`, `link.ld`, `hello.elf` and
+`hello.bin`.
+
+## Where std comes from
+
+`orec` looks for its installation folder, which holds `std/` (and
+`runtime/`, `lib/`), in this order:
+
+1. `$ORE_HOME`;
+2. next to the `orec` binary, or one level up (a release archive keeps
+   `orec` in `bin/` beside `std/`);
+3. the source tree `orec` was built from.
+
+That folder is always searched for imports, so `import "std/io.ore";`
+works from anywhere.
+
+## Exit codes and messages
+
+- Errors print `error: file:line: message`, the source line, and exit with
+  code 1. The compiler stops at the first error.
+- Warnings print `warning: file:line: message` and don't stop the build.
+- On x86 QEMU, exit codes are limited to 0–127 (the `isa-debug-exit` encoding).

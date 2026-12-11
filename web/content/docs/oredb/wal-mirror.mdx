@@ -1,0 +1,158 @@
+---
+title: The WAL mirror
+description: How oredb follows a standby's physical WAL to keep live copies of tables, which PostgreSQL versions it reads, and how it is tested.
+---
+
+## How it works (Option A)
+
+```text
+ primary ──WAL──► standby ──physical WAL (cascading replication)──► oredb reader thread
+                     ▲                                                   │ commit X touched
+                     │ SELECT ctid, * WHERE ctid in pages P              │ pages P of table T
+                     └────────────────── oredb mirror ◄──────────────────┘
+                                         diff P against its copy -> INSERT / UPDATE / DELETE
+```
+
+<Steps>
+<Step>
+
+### Follow the WAL
+
+oredb opens a replication connection to the standby
+(`START_REPLICATION PHYSICAL`), the same stream a cascading standby would
+get. It decodes every record: page headers, records that span pages, CRCs.
+For each heap record it notes which page of which relation file was
+touched, grouped by transaction.
+
+</Step>
+<Step>
+
+### Re-read touched pages on commit
+
+On commit (including the savepoints listed in the commit record), oredb
+waits until the standby has replayed that commit, then re-reads only the
+touched pages with a TID range scan. Aborted transactions are dropped
+without reading anything.
+
+</Step>
+<Step>
+
+### Diff
+
+oredb compares the pages with its copy: a new key is an INSERT, a changed
+row an UPDATE, a missing key a DELETE. A row that moved to another page is
+paired up by primary key. PostgreSQL decodes rows, TOAST and types, so
+oredb never parses a heap tuple.
+
+</Step>
+</Steps>
+
+### Edge cases
+
+- **Startup.** The WAL start position is taken before a REPEATABLE READ
+  snapshot that copies the tables. Transactions still running at that
+  moment trigger a full reload of the tables when they commit.
+- **TRUNCATE, VACUUM FULL, CLUSTER and rewriting ALTER TABLE** show up as
+  new relation files (`XLOG_SMGR_CREATE`). The table is looked up again,
+  reloaded and diffed, so you still get the changes.
+- **Tables without a primary key** are keyed by `ctid`. An update then
+  shows up as a DELETE plus an INSERT.
+
+## What the server needs
+
+- A standby to read from. oredb streams WAL from it and re-reads changed
+  pages from it, so the primary does no extra work.
+- A user with the `REPLICATION` attribute and `SELECT` on the tables.
+- A `pg_hba.conf` entry that allows that user a `replication` connection.
+- Password login (SCRAM or md5) or passwordless login. If the connection
+  string has no password, oredb reads `PGPASSWORD`, like libpq.
+
+## Run it
+
+```bash title="Terminal"
+./target/release/oredb mirror --table public.orders
+```
+
+```text
+0/30A0ADA tx 749 INSERT public.orders [6] (6, new item, 1, hello)
+0/30A0B92 tx 750 UPDATE public.orders [1] (1, item 1, 1, NULL) -> (1, item 1, 101, NULL)
+0/30A0CC6 tx 751 DELETE public.orders [3] (3, item 3, 3, NULL)
+```
+
+Each line has the commit's WAL position, the transaction id, the operation,
+the table, the primary key in brackets, and the row (old and new for an
+UPDATE). Before the changes, oredb prints each table's row count and
+columns, and the WAL position it follows from, on stderr.
+
+Without `--conn`, oredb connects to the local test standby. See
+[CLI reference](/docs/oredb/cli) for every flag.
+
+## PostgreSQL versions: 14 to 18
+
+The WAL format changes between major versions. oredb has one adapter per
+major version (`src/wal/version.rs`, trait `WalFormat`). The server's
+version picks the adapter, and every WAL page's magic number is checked
+against it.
+
+| Major | `XLOG_PAGE_MAGIC` | Run live |
+|---|---|---|
+| 14 | `0xD10D` | no |
+| 15 | `0xD110` | no |
+| 16 | `0xD113` | yes |
+| 17 | `0xD116` | yes |
+| 18 | `0xD118` | no |
+
+16 and 17 have been run live: the randomized mirror test, and every record
+compared with `pg_waldump`. 14, 15 and 18 are written from their source
+headers. The differences the adapters handle are block-image flags and the
+size of the dropped-stats item in commit and abort records. To add a
+version, see the comment at the top of `version.rs`.
+
+## Limits
+
+- **Timeline switches** (a standby promotion) end the stream. There's no
+  automatic failover.
+- **No replication slot yet.** If oredb falls far behind, the standby may
+  recycle WAL it still needs.
+- **The mirror lives in memory** and starts with a full copy of each table.
+- **Reads go to the standby:** each commit costs one TID range scan per
+  touched range of pages.
+- **Changes can arrive slightly late.** A page is read in its current
+  replayed state, so a change can show up with an earlier commit when the
+  same rows were changed again right after. The mirror always converges to
+  the standby's state.
+
+## The test cluster
+
+`testenv/pg.sh` runs a local primary and standby:
+
+| | Port | Notes |
+|---|---|---|
+| primary | 54321 | `wal_level = replica`, the default |
+| standby | 54322 | streaming replica, hot standby; also sends WAL onward, which is what oredb reads |
+
+Login is user `oredb`, password `oredb` (SCRAM), database `oredb`.
+
+```bash title="Terminal"
+testenv/pg.sh up                    # PostgreSQL 16 on :54321 + :54322
+PGVER=17 testenv/pg.sh up           # PostgreSQL 17 side by side on :54331 + :54332
+testenv/pg.sh psql-primary          # also: down, status, psql-standby, reset
+```
+
+Other versions use Homebrew's `postgresql@N` and the ports
+`54321 + 10 × (N − 16)` and one more.
+
+## Tests
+
+```bash title="Terminal"
+cargo test                                  # unit tests + the live test (skipped if the cluster is down)
+OREDB_SEED=7 cargo test --test live -- --nocapture
+OREDB_PG=17 cargo test --test live          # against the PostgreSQL 17 cluster
+```
+
+The live test runs 300 random transactions on the primary while a mirror
+follows the standby. The workload mixes inserts, updates, deletes,
+savepoints, rollbacks, 4 KB TOAST values, a table without a primary key, a
+transaction already open when the mirror starts, `VACUUM FULL` and
+`TRUNCATE`. At the end, every mirrored table must equal the primary, row by
+row. It passes for seeds 1, 7, 42, 99, 2026 and 31337.

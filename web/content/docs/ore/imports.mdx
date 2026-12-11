@@ -1,0 +1,75 @@
+---
+title: Imports
+description: import pastes a file in place, like C's #include, with once-guards and file:line tracking.
+---
+
+```rust
+import "std/serial.ore";     // anywhere: top level, between items, inside a function body
+```
+
+The line is replaced by the file's contents, right where it stands, like a
+macro or C's `#include`. There is no module system.
+
+## Rules
+
+- The `import` must be alone on its line.
+- A file with a `#once` line guards itself: after the first paste, every
+  import of it is skipped. All std files do this, so
+  `import "std/io.ore";` and `import "std/os.ore";` together just work.
+- `import once "file.ore";` skips the paste if that file was already pasted
+  earlier. The std files use it to share `os.ore`.
+- The path is searched next to the importing file, then in `-I`
+  directories, then in the compiler's folder, so `std/...` always works.
+- Import cycles are an error. Importing a file without `#once` twice pastes
+  it twice.
+- Errors and assembly comments still point at the original `file:line`.
+
+## Pasting inside a function
+
+Because an import is a paste, it can go inside a function body.
+`examples/import_demo.ore` pastes a snippet into `main`, and the snippet
+changes `main`'s local variable:
+
+```rust title="examples/import_demo.ore"
+import "std/serial.ore";
+
+fn main() -> u64 {
+    reg n = 7;
+
+    puts("before the paste\n");
+    import "snippets/greet_body.ore";     // pasted here, inside main()
+    puts("after the paste, n = ");
+    put_dec(n);                           // 107: the snippet changed our local
+    putc('\n');
+
+    // pasting the same snippet twice runs it twice
+    import "snippets/greet_body.ore";
+
+    return n - 200;                       // 7
+}
+```
+
+## See the result: `orec expand`
+
+`orec expand` prints the source after every import has been pasted, with
+`>>> import` markers:
+
+```bash title="Terminal"
+orec expand examples/import_demo.ore
+```
+
+```text
+// >>> import "std/serial.ore" (pasted from /path/to/ore/std/serial.ore)
+// std/serial.ore — kept for older programs; everything lives in io.ore now.
+
+// #once: this file is pasted at most once
+// >>> import "io.ore" (pasted from /path/to/ore/std/io.ore)
+// std/io.ore — text output, on every target.
+...
+```
+
+## OML files
+
+Importing an `.oml` file translates the markup into Ore source and pastes
+that. `orec expand app.oml` shows the generated Ore. See
+[Standard library: dom and OML](/docs/ore/standard-library#dom-and-oml).

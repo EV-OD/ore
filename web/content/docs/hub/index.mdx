@@ -1,0 +1,47 @@
+---
+title: Ore Hub
+description: A web app for running SQL, oredb, log searches and Ore programs, shared by an organization.
+---
+
+Ore Hub is a Next.js app that wraps the `orec` and `oredb` binaries. People
+sign in, pick an organization, and work with that organization's database
+connections, log store and Ore files. Ore Hub keeps the passwords and checks
+permissions. Nobody needs a database password or a shell on the server.
+
+## What you can do
+
+| Area | What it does | Page |
+|---|---|---|
+| Console | A psql-style terminal and a SQL editor against a saved connection. The terminal also runs `oredb wal-dump`, `oredb mirror` and `oredb explain`. | [Console](/docs/hub/console) |
+| Logs | Search the organization's event store by time, labels, words and fields. Send events over HTTP with ingest keys. | [Logs](/docs/hub/logs) |
+| Ore IDE | Edit Ore files, see compile errors as you type, view the assembly, and run programs in a sandbox. | [Ore IDE](/docs/hub/ide) |
+| Environments | Group database connections and say which ones are read-only or accept replication. | [Connections](/docs/hub/connections) |
+| Members, roles, activity | Add people, give them built-in or custom roles, and read the audit log. | [Organizations and permissions](/docs/hub/organizations-and-permissions) |
+
+## Who manages what
+
+There are two levels of administration.
+
+- **Super admin.** A site-wide role. The first account, created on the
+  `/setup` page, is a super admin. Super admins create user accounts and
+  organizations at **Users & organizations** (`/app/admin`), and they can open
+  every organization with every permission, even without being a member.
+- **Organization roles.** Inside an organization, each member has one or
+  more roles: the built-in `owner`, `admin`, `member` and `viewer`, or custom
+  roles that an admin defines. A member's permissions are the union of their
+  roles.
+
+Public sign-up is off. Every account is created by a super admin, by an
+organization admin adding a member, or by the setup page.
+
+## Each organization gets
+
+- its own environments and connections, with passwords encrypted at rest;
+- its own log store, an oredb event store in `HUB_DATA/orgs/<organization id>/logs`;
+- its own Ore files, stored in Ore Hub's database;
+- its own activity log.
+
+<Cards>
+  <Card title="Install" href="/docs/hub/install" description="Run Ore Hub on your machine." />
+  <Card title="Organizations and permissions" href="/docs/hub/organizations-and-permissions" description="Users, organizations, roles and the audit log." />
+</Cards>

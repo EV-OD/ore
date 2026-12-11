@@ -1,0 +1,5 @@
+{
+  "title": "Ore language",
+  "root": false,
+  "pages": ["index", "getting-started", "---Language guide---", "variables-and-memory", "control-flow", "functions", "structs-enums-match", "targets-and-attributes", "imports", "---Reference---", "standard-library", "compiler-cli"]
+}

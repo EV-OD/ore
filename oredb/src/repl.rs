@@ -55,6 +55,11 @@ impl ConnInfo {
         if c.dbname.is_empty() {
             c.dbname = c.user.clone();
         }
+        // like libpq: a password left out of the string comes from PGPASSWORD,
+        // so it need not appear on the command line (visible in `ps`)
+        if c.password.is_none() {
+            c.password = std::env::var("PGPASSWORD").ok().filter(|p| !p.is_empty());
+        }
         Ok(c)
     }
 

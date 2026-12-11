@@ -1,0 +1,87 @@
+import Link from "next/link";
+import { Logo } from "@/components/logo";
+import { Button } from "@/components/ui/button";
+import { getSession } from "@/server/session";
+
+const QUERY: [string, string][] = [
+  ['from logs{service="api"}', "one stream of 200: the rest are skipped"],
+  ["| last 1h", "parts outside the hour are never opened"],
+  ['| search "timeout"', "a bloom filter per block rules out the rest"],
+  ["| where status >= 500", "min/max per block, then per row"],
+  ["| stats count() by path", "count per group"],
+];
+
+export default async function Home() {
+  const signedIn = !!(await getSession());
+  return (
+    <main className="min-h-svh">
+      <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-5">
+        <Logo />
+        <nav className="flex items-center gap-1">
+          <Button variant="ghost" render={<Link href="/docs" />}>Docs</Button>
+          <Button render={<Link href={signedIn ? "/app" : "/login"} />}>{signedIn ? "Open Ore Hub" : "Sign in"}</Button>
+        </nav>
+      </header>
+
+      <section className="mx-auto grid max-w-6xl items-center gap-12 px-6 pt-12 pb-20 lg:grid-cols-[1fr_1.3fr]">
+        <div>
+          <h1 className="text-4xl leading-[1.1] font-semibold sm:text-5xl">Your team&apos;s PostgreSQL, logs and Ore code in one place.</h1>
+          <p className="mt-5 max-w-lg text-lg text-muted-foreground">
+            Give people a console on a database without giving them its password. Search your logs and see how much data each search skipped. Write Ore and read the
+            instructions it becomes.
+          </p>
+          <div className="mt-8 flex gap-2">
+            <Button size="lg" render={<Link href={signedIn ? "/app" : "/login"} />}>{signedIn ? "Open Ore Hub" : "Sign in"}</Button>
+            <Button size="lg" variant="outline" render={<Link href="/docs" />}>Read the docs</Button>
+          </div>
+        </div>
+        <figure className="overflow-hidden rounded-xl bg-code font-mono text-[13px] [font-variant-ligatures:none] text-code-foreground shadow-[0_30px_60px_-30px_rgba(20,40,34,0.45)]">
+          <figcaption className="flex items-center justify-between border-b border-white/10 px-5 py-2.5 text-xs text-white/50">
+            <span>oredb assay explain</span>
+            <span>Assay, the log query language</span>
+          </figcaption>
+          {QUERY.map(([q, note], i) => (
+            <div
+              key={i}
+              className="grid grid-cols-[auto_1fr] gap-6 border-b border-white/5 px-5 py-3.5 last:border-0"
+              style={{ background: `color-mix(in oklab, var(--primary) ${3 + i * 5}%, transparent)` }}
+            >
+              <span className="whitespace-nowrap">{q}</span>
+              <span className="hidden text-right text-xs leading-5 text-white/45 sm:block">-- {note}</span>
+            </div>
+          ))}
+        </figure>
+      </section>
+
+      <section className="border-t bg-card">
+        <div className="mx-auto grid max-w-6xl gap-x-12 gap-y-10 px-6 py-16 md:grid-cols-3">
+          {[
+            ["Console", "A psql-style terminal and a SQL editor for every connection you're allowed to use. Sessions are read-only unless the connection and your role both allow writes. Stream the WAL or mirror tables with oredb."],
+            ["Logs", "Send JSON lines with an ingest key. Search by labels, fields and words over columnar parts with per-block bloom filters, and set how long to keep them."],
+            ["Ore IDE", "Completion and hover from the standard library, errors as you type, the generated assembly beside your code, and sandboxed runs on macOS or in QEMU."],
+          ].map(([t, d]) => (
+            <div key={t}>
+              <h2 className="font-semibold">{t}</h2>
+              <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{d}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="mx-auto max-w-6xl px-6 py-16">
+        <h2 className="text-2xl font-semibold">Who can do what</h2>
+        <p className="mt-2 max-w-2xl text-muted-foreground">
+          A super admin creates accounts and organizations and names each organization&apos;s admin. Admins add their team and hand out roles, built in or made from
+          exactly the permissions they tick. Every query, stream, search and run is recorded.
+        </p>
+      </section>
+
+      <footer className="border-t">
+        <div className="mx-auto flex max-w-6xl justify-between px-6 py-6 text-sm text-muted-foreground">
+          <span>Ore, oredb and Ore Hub are MIT or Apache-2.0.</span>
+          <a href="https://github.com/EV-OD/ore" className="hover:text-foreground">Source on GitHub</a>
+        </div>
+      </footer>
+    </main>
+  );
+}

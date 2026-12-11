@@ -1,0 +1,37 @@
+---
+title: Ore documentation
+description: Ore, oredb, Assay and Ore Hub, and how they fit together.
+---
+
+This site documents four related projects. They live in one repository and
+build on each other.
+
+| Project | What it is | Status |
+|---|---|---|
+| **Ore** | A small systems language one step above assembly. The compiler, `orec`, turns the same source into a bare-metal x86-64 kernel, a bare-metal AArch64 kernel or a native macOS arm64 program. | Working on all three targets |
+| **oredb** | A Rust library and CLI. It keeps live copies of PostgreSQL tables by reading a standby's physical WAL, and it has an event store for logs. | WAL mirror and event store built |
+| **Assay** | A pipe query language for logs, events and mirrored tables, run by oredb. | Parser and `explain` built; queries don't run yet |
+| **Ore Hub** | A web app that puts these tools behind organizations, roles and an audit log: a SQL and oredb console, log search, and an Ore IDE. | Runs locally |
+
+## How they fit together
+
+- Ore programs can follow PostgreSQL tables live through `std/pgmirror.ore`,
+  which links oredb's C interface.
+- oredb's event store keeps logs and events. Today you search it with
+  simple filters (time range, labels, words, `field=value`). Assay is the
+  query language that will run on it.
+- Ore Hub runs the `orec` and `oredb` binaries for you. It stores database
+  passwords encrypted, checks permissions, and records what each person ran.
+
+<Cards>
+  <Card title="Ore Hub" href="/docs/hub" description="Organizations, roles, connections, the console, log search and the IDE." />
+  <Card title="Ore language" href="/docs/ore" description="Registers, memory, control flow, targets, the standard library and orec." />
+  <Card title="oredb" href="/docs/oredb" description="The physical-WAL table mirror, the event store and the CLI." />
+  <Card title="Assay" href="/docs/assay" description="The query language: syntax and explain output." />
+</Cards>
+
+## Where to start
+
+- To run Ore Hub on your machine, read [Install Ore Hub](/docs/hub/install).
+- To write your first Ore program, read [Getting started](/docs/ore/getting-started).
+- To mirror a PostgreSQL table, read [The WAL mirror](/docs/oredb/wal-mirror).

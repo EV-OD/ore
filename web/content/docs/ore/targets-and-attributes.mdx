@@ -1,0 +1,118 @@
+---
+title: Targets and attributes
+description: Target blocks, inline assembly, intrinsics, interrupts, and what each target does underneath.
+---
+
+## Target blocks
+
+```rust
+#[x86] { fn putc(c: u8) { outb(0x3F8, c); } }       // port I/O: outb/outw/outl, inb/inw/inl
+#[arm] { fn putc(c: u8) { u32[0x0900_0000] = c; } } // memory-mapped I/O
+#[bare]   { }      // QEMU kernels (x86 and arm)
+#[macos]  { }      // the macOS target
+#[hosted] { }      // any OS target
+```
+
+| Attribute | Code inside is compiled for |
+|---|---|
+| `#[x86]` | x86-64 |
+| `#[arm]` | AArch64: both `arm` and `arm-macos` |
+| `#[bare]` | the bare-metal targets, `x86` and `arm` |
+| `#[macos]` | `arm-macos` |
+| `#[hosted]` | any OS target (today, `arm-macos`) |
+
+Both branches are always **parsed**, so a typo in the ARM branch is caught
+when you build for x86 too.
+
+## Inline assembly
+
+```rust
+asm { "hlt #0xf000" }        // raw lines, emitted verbatim
+asm x86 { "rdtsc" }          // only on one target
+asm { "add {c}, {a}, {b}" }  // {name} -> that variable's register (x21, x19, x20)
+```
+
+`{name}` works for `reg` variables, parameters, constants (their value) and
+statics and functions (their symbol). `{{` writes a literal brace.
+
+<Callout type="warn">
+  `asm { }` blocks aren't analyzed, so registers they write aren't saved for
+  you.
+</Callout>
+
+## Intrinsics
+
+| Ore | x86 | ARM |
+|---|---|---|
+| `irq_on()` / `irq_off()` | `sti` / `cli` | `msr daifclr, #2` / `msr daifset, #2` |
+| `wait()` | `hlt` | `wfi` |
+| `barrier()` | `mfence` | `dsb sy` |
+| `cycles()` | `rdtsc` | `mrs cntvct_el0` |
+| `clz(x)` / `ctz(x)` | `bsr`/`bsf` + `cmovz` (64 for 0) | `clz` / `rbit`+`clz` |
+| `popcount(x)` | `popcnt` | a bit-trick sequence (base AArch64 has no scalar popcount) |
+| `bswap16/32/64(x)` | `rol ax, 8` / `bswap` | `rev16` / `rev` |
+| `rotl(x, n)` / `rotr(x, n)` | `rol` / `ror` | `ror` (rotl n = ror 64-n) |
+| `outb/outw/outl(port, v)`, `inb/inw/inl(port)` | `out` / `in` | error: ARM uses MMIO |
+| `mrs("reg")`, `msr("reg", v)` | error | system registers |
+| `syscall(n, ...)` | | macOS: `svc #0x80`, errors as `-errno` |
+
+Atomics are listed in [Variables and memory](/docs/ore/variables-and-memory#atomics).
+
+## Interrupts (bare metal)
+
+```rust
+isr on_tick() {                      // saves every register, ends with iretq / eret
+    ticks += 1;
+    timer_ack();
+}
+isr page_fault(err: u64) { }         // x86: the CPU-pushed error code arrives in r0
+
+#[x86] { vectors { 3 => on_break, 32 => on_tick } }     // IDT entries
+#[arm] { vectors { sync => on_break, irq => on_tick } } // VBAR_EL1 slots
+```
+
+- On x86 the compiler emits `__ore_vectors_init`, which fills 16-byte IDT
+  gates and runs `lidt`. On ARM it emits a 2 KiB-aligned vector table (16
+  slots of 128 bytes) and sets `vbar_el1`. The boot stub calls it before `main`.
+- `vectors` blocks are merged, so each imported driver can add its own entries.
+- An `isr` can't be called from code, can't return a value, and must be
+  listed in `vectors`. Each of these is a compile error.
+- `std/timer.ore` provides `timer_start(hz)` and `timer_ack()`.
+
+## Linker options
+
+```rust
+link "-framework", "AppKit";
+```
+
+`link` items go into the object file as `.linker_option`, and `orec` also
+passes them to the linker. In a `link` argument, `{ore}` is the Ore
+installation folder, as in `link "-L{ore}/oredb/target/release", "-loredb";`.
+
+`extern static NAME: T;` declares a symbol defined elsewhere, such as in the
+boot stub or the linker script.
+
+## What each target does
+
+### Bare metal: `x86` and `arm`
+
+| | x86-64 | AArch64 |
+|-|--------|---------|
+| QEMU | `qemu-system-x86_64 -kernel prog.bin` | `qemu-system-aarch64 -M virt -kernel prog.elf` |
+| Boot stub | Multiboot → page tables → long mode → `main` | stack + zero .bss → `main` (EL1) |
+| Console | 16550 UART, port 0x3F8 | PL011 UART, MMIO 0x0900_0000 |
+| Exit code | `isa-debug-exit` port 0xF4 | semihosting `SYS_EXIT_EXTENDED` |
+
+The stubs are `runtime/<arch>/boot.s` with linker scripts `runtime/<arch>/link.ld`.
+
+### macOS: `arm-macos`
+
+- Ore symbols keep their names; C symbols get Mach-O's `_` prefix.
+- Globals are reached with `adrp x, sym@PAGE` + `add x, x, sym@PAGEOFF`.
+- Jump tables go in `__DATA,__const` so dyld can relocate them under ASLR.
+- A small `_main` trampoline gives the C runtime its entry point.
+- The program is linked with `xcrun clang` against libSystem.
+
+Interrupt handlers, `vectors`, `irq_on`, `wait`, port I/O and `msr` are
+compile errors on macOS, because the CPU would trap them in user mode. Wrap
+that kind of code in `#[bare] { }`.

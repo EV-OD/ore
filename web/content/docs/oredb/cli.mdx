@@ -1,0 +1,229 @@
+---
+title: CLI reference
+description: Every oredb command and flag, with real output.
+---
+
+```text
+oredb wal-dump --conn "..." [--start X/Y] [--limit N]
+oredb mirror   --conn "..." --table schema.name [--table ...]
+oredb assay explain '<query>' | -
+oredb store gen     --dir D --rows N [--threads 4] [--streams 200] [--hours 24] [--batch 10000]
+oredb store stats   --dir D [--json]
+oredb store scan    --dir D [--since 1h] [--from NS] [--to NS] [--label k=v] [--word w] [--field k=v] [--limit 20] [--json]
+oredb store compact --dir D
+oredb store retain  --dir D --older-than 30d
+oredb store ingest  --dir D < events.jsonl
+```
+
+Errors print `oredb: <message>` on stderr and exit with code 1.
+
+## Connecting: `--conn`
+
+`wal-dump` and `mirror` take a libpq-style connection string:
+
+```bash
+--conn "host=127.0.0.1 port=54322 user=oredb password=oredb dbname=oredb"
+```
+
+- Without `--conn`, oredb uses exactly that string: the local
+  [test standby](/docs/oredb/wal-mirror#the-test-cluster).
+- When the string has no `password=`, oredb takes the password from the
+  `PGPASSWORD` environment variable, like libpq. This keeps the password
+  off the command line:
+
+  ```bash
+  PGPASSWORD=secret oredb mirror --conn "host=db2 port=5432 user=mirror dbname=shop" --table public.orders
+  ```
+
+- The user needs the `REPLICATION` attribute, and `pg_hba.conf` must allow
+  it a `replication` connection. SCRAM, md5 and passwordless login work.
+
+## wal-dump
+
+Streams physical WAL from a server (a standby works) and prints each
+decoded record.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--conn` | the test standby | The server. |
+| `--start X/Y` | the server's current flush position | Where to start. Reading begins at the page holding `X/Y`; records before it are skipped. |
+| `--limit N` | no limit | Stop after N records. Without a limit, it stops once it has caught up and the stream has been quiet for 2 seconds. |
+
+On stderr it first prints the PostgreSQL major version, system id, timeline
+and positions. Each record is one line:
+
+```text
+lsn <lsn> rmgr <resource manager> len <total length> tx <xid> info <info byte> | blk0 rel <rel> fork <fork> blk <block> [FPW] | ...
+```
+
+Block references follow `|`, with `FPW` when the record carries a full-page
+image. Transaction records also show their kind, xid and subtransactions.
+On the test cluster the output matches `pg_waldump` record for record.
+
+## mirror
+
+Keeps tables mirrored from the standby and prints every change. Runs until
+you stop it.
+
+| Flag | Meaning |
+|---|---|
+| `--conn` | The server (default: the test standby). |
+| `--table schema.name` | A table to mirror. Repeat for more tables. At least one is required. |
+
+```text
+0/30A0ADA tx 749 INSERT public.orders [6] (6, new item, 1, hello)
+0/30A0B92 tx 750 UPDATE public.orders [1] (1, item 1, 1, NULL) -> (1, item 1, 101, NULL)
+0/30A0CC6 tx 751 DELETE public.orders [3] (3, item 3, 3, NULL)
+```
+
+See [The WAL mirror](/docs/oredb/wal-mirror) for how it works.
+
+## assay explain
+
+Parses an [Assay](/docs/assay) query or script and prints its plan. Pass the
+query as one argument, or `-` to read it from stdin.
+
+```bash
+oredb assay explain 'from logs since 6h | search error or panic | timechart 5m count() by service'
+```
+
+```text
+from logs since 6h                 -- logs: all streams; time: last 6h
+| search (error or panic)          -- skips blocks by bloom filter: (error or panic)
+| timechart 5m count() by service  -- outputs _time (per 5m), service, count; empty buckets filled with 0
+```
+
+A parse error prints the position, a caret and a hint, and exits with code 1.
+See [Explain](/docs/assay/explain).
+
+## Store commands
+
+Every `store` command needs `--dir`, the store's folder. It is created if
+missing. Only one process can open a store at a time.
+
+### store gen
+
+Writes synthetic HTTP access logs, for testing and benchmarks.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--rows N` | 1,000,000 | Events to write. Underscores are allowed: `100_000_000`. |
+| `--threads N` | 4 | Writer threads. |
+| `--streams N` | 200 | Distinct streams (service instances). |
+| `--hours N` | 24 | Spread the events over the last N hours. |
+| `--batch N` | 10,000 | Events per insert. |
+
+```text
+$ oredb store gen --dir st --rows 100_000 --hours 6 --streams 40
+ingested:    100000 rows in 0.2s (487570 rows/s acknowledged, 0.5s with the final flush)
+raw logs:    12.2 MB (the same events as logfmt text lines)
+parts:       1 (by level: [1])
+rows:        100000 in parts, 0 in memtable
+streams:     40
+blocks:      2
+on disk:     1.8 MB in parts (284.1 KB of it bloom filters)
+compression: 6.9x (raw log text / part files)
+```
+
+### store stats
+
+```text
+$ oredb store stats --dir st
+parts:       2 (by level: [2])
+rows:        100002 in parts, 0 in memtable
+streams:     41
+blocks:      3
+on disk:     1.8 MB in parts (284.1 KB of it bloom filters)
+```
+
+With `--json`, one object, with times in nanoseconds:
+
+```json
+{"blocks":3,"bloom_bytes":290960,"max_time":1797002454173225000,"memtable_rows":0,"min_time":1765447201000000000,"part_bytes":1845840,"parts":2,"parts_by_level":[2],"rows_in_parts":100002,"streams":41}
+```
+
+### store scan
+
+Searches the store. All filters must match.
+
+| Flag | Meaning |
+|---|---|
+| `--since D` | Only events newer than now minus a duration: `15m`, `1h`, `7d`, `1h30m`. |
+| `--from NS`, `--to NS` | A time range in nanoseconds since the epoch. `--from` overrides `--since`. |
+| `--label k=v` | The stream has this label. Repeatable. |
+| `--word w` | The message contains this word. Repeatable. |
+| `--field k=v` | The field has this value. Repeatable. |
+| `--limit N` | Rows to print (default 20). All matches are still counted. |
+| `--json` | One JSON object per row, then a stats object last. |
+
+```text
+$ oredb store scan --dir st --word deadlock --since 1h --label service=pay --limit 3
+1796999948789225000 {env=prod,instance=pay-25,service=pay} GET /api/pay 500 4503ms: deadlock detected  level=error method=GET path=/api/pay status=500 took_ms=4503 user=u46958 trace_id=1cd9414a48eb47eb seq=88400
+1797000492029225000 {env=prod,instance=pay-25,service=pay} GET /api/cart 503 1435ms: deadlock detected  level=error method=GET path=/api/cart status=503 took_ms=1435 user=u38409 trace_id=00750cbf9a7cc02e seq=90915
+1797001273733225000 {env=prod,instance=pay-25,service=pay} GET /api/users 500 3545ms: deadlock detected  level=error method=GET path=/api/users status=500 took_ms=3545 user=u12027 trace_id=41b3c619067da3f3 seq=94534
+
+23 matching rows in 0.044s
+parts: 1 (0 skipped); blocks: 2, skipped by time 0, by stream 1, by bloom filter 0; read 65536 rows, 995.1 KB compressed
+```
+
+With `--json`:
+
+```json
+{"fields":{"level":"error","method":"GET","path":"/api/search","seq":520,"status":503,"took_ms":2534,"trace_id":"792562cc76cf4c12","user":"u47613"},"labels":{"env":"dev","instance":"auth-10","service":"auth"},"msg":"GET /api/search 503 2534ms: rate limited","time":1796980966709225000}
+{"stats":{"blocks":2,"blocks_skipped_bloom":0,"blocks_skipped_stream":0,"blocks_skipped_time":0,"bytes_read":1553724,"matched":1547,"parts":1,"parts_skipped":0,"rows_read":100000,"seconds":0.069344459}}
+```
+
+### store ingest
+
+Reads JSON lines on stdin and writes them in batches of 10,000. Blank lines
+are skipped. Prints `{"ingested":N}`.
+
+```bash
+oredb store ingest --dir st <<'EOF'
+{"time":"2026-12-11T10:00:00Z","labels":{"service":"api"},"msg":"GET /orders 500 upstream timeout","status":500}
+{"time":1765447201000,"labels":{"service":"api"},"msg":"ok","fields":{"took_ms":41}}
+EOF
+```
+
+```json
+{"ingested":2}
+```
+
+| Key | Meaning |
+|---|---|
+| `time` (or `timestamp`, `ts`) | A number of seconds, milliseconds, microseconds or nanoseconds since the epoch, guessed from its size; or an RFC 3339 string with an optional fraction and `Z` or `±hh:mm` offset. Missing or `null` means now. |
+| `labels` (or `stream`) | An object. Non-string values are stored as their JSON text. |
+| `msg` (or `message`) | The message. |
+| `fields` | An object of fields. |
+| any other key | Becomes a field. |
+
+Field values keep their JSON type: strings, integers, floats and booleans.
+`null` fields are dropped; arrays and objects are stored as JSON text. A bad
+line stops the command with its line number, for example
+``oredb: line 3: time `yesterday` is not RFC 3339 (2026-12-11T10:00:00Z)``.
+
+### store compact
+
+Runs pending merges now and prints the stats.
+
+```text
+$ oredb store compact --dir st
+0 merges in 0.0s
+parts:       2 (by level: [2])
+...
+```
+
+### store retain
+
+Drops every part whose newest event is older than the duration.
+
+```bash
+oredb store retain --dir st --older-than 30d
+```
+
+```json
+{"parts_dropped":0}
+```
+
+Durations use the units `ns`, `us`, `ms`, `s`, `m`, `h`, `d` and `w`, and
+can be combined: `1h30m`.

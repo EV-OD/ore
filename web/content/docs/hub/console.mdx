@@ -1,0 +1,119 @@
+---
+title: Console
+description: A psql-style terminal and a SQL editor against a saved connection, plus oredb's WAL tools.
+---
+
+The **Console** page needs `connection:use`. Pick a connection at the top;
+connections are grouped by environment. Next to the picker, Ore Hub says
+whether the session is read-only and whether replication is allowed.
+
+The console has two tabs: **Terminal** and **SQL editor**.
+
+## Read-only or read-write
+
+Every SQL request opens a new database session. Ore Hub makes it read-only
+with `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` unless **both**:
+
+- the connection is not marked read-only, and
+- you have the `query:write` permission.
+
+A write in a read-only session fails with PostgreSQL's error 25006, and the
+console adds `(this connection or your role is read-only)`.
+
+Running SQL at all needs `query:run`. Each statement has a 30-second
+`statement_timeout`, and connecting times out after 8 seconds.
+
+## Terminal
+
+The terminal reads like psql.
+
+- **SQL** runs when the input ends with `;`. Press Enter without a `;` to
+  continue on the next line, or Shift+Enter for a new line in the same input.
+  Results print as psql's aligned tables, with `(N rows)` underneath.
+- **Backslash commands** and `oredb …`, `clear` and `help` run at once.
+- **Up** and **Down** walk through your last 200 commands.
+- **Ctrl+C** or the **Stop** button stops a running `oredb` stream.
+
+Type `\?` or `help` for this list:
+
+```text
+SQL        any statement; end it with ; (Shift+Enter for a new line)
+\dt [pat]  tables          \d name   columns of a table
+\dv        views           \dn       schemas
+\l         databases       \du       roles
+\conninfo  this session    clear     clear the screen
+oredb wal-dump [--limit N] [--start X/Y] [--seconds S]   stream WAL records (replication connections)
+oredb mirror schema.table [...] [--seconds S]           mirror tables and print each change
+oredb explain <Assay query>                             show the plan of a log query
+Up/Down    history         Ctrl+C    stop a running stream
+```
+
+The backslash commands are translated to catalog queries:
+
+| Command | Shows |
+|---|---|
+| `\dt [pattern]` | Tables and partitioned tables outside the system schemas, with their total size. The pattern is a regular expression on the name. |
+| `\d name` or `\d schema.name` | Columns of a table: type, `not null`, default. `\d` alone is `\dt`. |
+| `\dv` | Views. |
+| `\dn` | Schemas and their owners. |
+| `\l` | Databases, owner, encoding and size. |
+| `\du` | Roles: superuser, replication, login. |
+| `\conninfo` | Database, user, server version, whether it's a standby, and whether the session is read-only. |
+
+### oredb commands
+
+`oredb wal-dump` and `oredb mirror` stream the output of the
+[oredb CLI](/docs/oredb/cli) into the terminal. They need:
+
+- a connection with **Replication** turned on (see
+  [Connections](/docs/hub/connections#replication-connections));
+- `oredb:wal` for `wal-dump`, or `oredb:mirror` for `mirror`.
+
+```text
+oredb wal-dump --limit 20
+oredb wal-dump --start 0/30A0000 --limit 100
+oredb mirror public.orders public.users --seconds 300
+```
+
+| Flag | Default | Limit |
+|---|---|---|
+| `--limit N` (wal-dump) | 200 records | 100,000 |
+| `--start X/Y` (wal-dump) | the server's current WAL position | hex, like `0/1A2B3C4D` |
+| `--seconds S` | 120 | 900 |
+
+Tables for `mirror` are written as `schema.table`. A stream stops after
+`--seconds`, when you press Stop or Ctrl+C, or when you leave the page.
+Output stops after 20,000 lines.
+
+`oredb explain <query>` prints the plan of an [Assay](/docs/assay) query. It
+needs `logs:read`, not a replication connection:
+
+```text
+oredb explain from logs since 6h | search error or panic | timechart 5m count() by service
+```
+
+```text
+from logs since 6h                 -- logs: all streams; time: last 6h
+| search (error or panic)          -- skips blocks by bloom filter: (error or panic)
+| timechart 5m count() by service  -- outputs _time (per 5m), service, count; empty buckets filled with 0
+```
+
+## SQL editor
+
+The **SQL editor** tab is a Monaco editor with a result grid below it.
+
+- **Run** or **Cmd+Enter** (Ctrl+Enter on Windows and Linux) runs the
+  selection, or the whole script when nothing is selected.
+- A script with several statements returns several results. Pick one with
+  the tabs above the grid; each tab shows the command and its row count.
+- The grid shows row numbers, right-aligns numbers and greys out `NULL`.
+  Hover a cell to see its full value.
+- Each result shows at most 2,000 rows.
+- Errors show PostgreSQL's message and hint.
+- **Clear results** empties the result panel.
+
+## What gets recorded
+
+Every SQL statement and every `oredb wal-dump` or `oredb mirror` session
+goes into the organization's [activity log](/docs/hub/organizations-and-permissions#activity),
+with the connection, row count, time and any error.

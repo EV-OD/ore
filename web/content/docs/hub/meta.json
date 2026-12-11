@@ -1,0 +1,5 @@
+{
+  "title": "Ore Hub",
+  "root": false,
+  "pages": ["index", "install", "organizations-and-permissions", "connections", "console", "logs", "ide"]
+}

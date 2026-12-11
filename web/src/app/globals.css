@@ -1,0 +1,180 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "fumadocs-ui/css/neutral.css";
+@import "fumadocs-ui/css/preset.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+  Ore Hub palette: rock and mineral.
+  limestone  #F3F4F2  page
+  feldspar   #DCE0DC  lines
+  shale      #5D6872  secondary text
+  basalt     #1C2127  text, dark surfaces
+  malachite  #1E7A62  primary action
+  cinnabar   #B3402C  destructive
+  pyrite     #B08A2E  warnings, highlights in code
+*/
+:root {
+  --radius: 0.5rem;
+  --background: #f3f4f2;
+  --foreground: #1c2127;
+  --card: #fbfbfa;
+  --card-foreground: #1c2127;
+  --popover: #ffffff;
+  --popover-foreground: #1c2127;
+  --primary: #1e7a62;
+  --primary-foreground: #f4fbf8;
+  --secondary: #e6e9e5;
+  --secondary-foreground: #1c2127;
+  --muted: #e9ebe8;
+  --muted-foreground: #5d6872;
+  --accent: #e2ece7;
+  --accent-foreground: #134d3e;
+  --destructive: #b3402c;
+  --border: #dce0dc;
+  --input: #cfd4cf;
+  --ring: #1e7a62;
+  --chart-1: #1e7a62;
+  --chart-2: #b08a2e;
+  --chart-3: #3d6a8c;
+  --chart-4: #b3402c;
+  --chart-5: #6c5a8e;
+  --sidebar: #e8ebe7;
+  --sidebar-foreground: #1c2127;
+  --sidebar-primary: #1e7a62;
+  --sidebar-primary-foreground: #f4fbf8;
+  --sidebar-accent: #dbe2dc;
+  --sidebar-accent-foreground: #1c2127;
+  --sidebar-border: #d3d8d3;
+  --sidebar-ring: #1e7a62;
+  --pyrite: #8a6a1c;
+  --code-bg: #1c2127;
+  --code-fg: #d9e0dc;
+}
+
+.dark {
+  --background: #171b20;
+  --foreground: #e3e7e4;
+  --card: #1e2329;
+  --card-foreground: #e3e7e4;
+  --popover: #1e2329;
+  --popover-foreground: #e3e7e4;
+  --primary: #3fae8c;
+  --primary-foreground: #0d2a22;
+  --secondary: #262c33;
+  --secondary-foreground: #e3e7e4;
+  --muted: #232930;
+  --muted-foreground: #96a2ab;
+  --accent: #1f3a32;
+  --accent-foreground: #bfe8da;
+  --destructive: #e0664f;
+  --border: #2d343c;
+  --input: #363e47;
+  --ring: #3fae8c;
+  --sidebar: #13171b;
+  --sidebar-foreground: #e3e7e4;
+  --sidebar-primary: #3fae8c;
+  --sidebar-primary-foreground: #0d2a22;
+  --sidebar-accent: #222930;
+  --sidebar-accent-foreground: #e3e7e4;
+  --sidebar-border: #262c33;
+  --sidebar-ring: #3fae8c;
+  --pyrite: #d6b25a;
+  --code-bg: #101317;
+  --code-fg: #d9e0dc;
+}
+
+@theme inline {
+  --font-sans: var(--font-instrument), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, monospace;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-pyrite: var(--pyrite);
+  --color-code: var(--code-bg);
+  --color-code-foreground: var(--code-fg);
+  --radius-sm: calc(var(--radius) - 3px);
+  --radius-md: calc(var(--radius) - 1px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "ss01", "cv11";
+  }
+  h1, h2, h3 {
+    text-wrap: balance;
+    letter-spacing: -0.015em;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Fumadocs (docs pages) uses its own tokens: point them at ours */
+@theme inline {
+  --color-fd-background: var(--background);
+  --color-fd-foreground: var(--foreground);
+  --color-fd-muted: var(--muted);
+  --color-fd-muted-foreground: var(--muted-foreground);
+  --color-fd-popover: var(--popover);
+  --color-fd-popover-foreground: var(--popover-foreground);
+  --color-fd-card: var(--card);
+  --color-fd-card-foreground: var(--card-foreground);
+  --color-fd-border: var(--border);
+  --color-fd-primary: var(--primary);
+  --color-fd-primary-foreground: var(--primary-foreground);
+  --color-fd-secondary: var(--secondary);
+  --color-fd-secondary-foreground: var(--secondary-foreground);
+  --color-fd-accent: var(--accent);
+  --color-fd-accent-foreground: var(--accent-foreground);
+  --color-fd-ring: var(--ring);
+}
+.dark #nd-sidebar {
+  --color-fd-muted: var(--muted);
+  --color-fd-secondary: var(--secondary);
+  --color-fd-muted-foreground: var(--muted-foreground);
+}
+
+/* Ore IDE: assembly lines of the source line under the cursor */
+.asm-hit {
+  background: color-mix(in oklab, var(--primary) 20%, transparent);
+}

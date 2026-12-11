@@ -375,6 +375,26 @@ impl Store {
         s
     }
 
+    /// Oldest and newest event time in the store (parts and memtable), if any.
+    pub fn time_range(&self) -> (Option<i64>, Option<i64>) {
+        let st = self.inner.state.lock().unwrap();
+        let mut lo: Option<i64> = None;
+        let mut hi: Option<i64> = None;
+        let mut see = |a: i64, b: i64| {
+            lo = Some(lo.map_or(a, |x| x.min(a)));
+            hi = Some(hi.map_or(b, |x| x.max(b)));
+        };
+        for p in &st.parts {
+            if p.footer.rows > 0 {
+                see(p.footer.min_time, p.footer.max_time);
+            }
+        }
+        for r in st.mem.rows.iter().chain(st.frozen.iter().flat_map(|f| f.rows.iter())) {
+            see(r.time, r.time);
+        }
+        (lo, hi)
+    }
+
     /// Call `each` for every row that passes the filter (stopping when it
     /// returns false). Rows come part by part, then from the memtable: not
     /// in global time order.

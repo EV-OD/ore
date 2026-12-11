@@ -1,0 +1,90 @@
+---
+title: Functions
+description: Parameters in registers, two return values, function pointers, naked functions, calling C, and the parameter-after-call warning.
+---
+
+## Defining and calling
+
+```rust
+fn add(a: u64, b: u64) -> u64 { return a + b; }   // params arrive in r0, r1, ...
+naked fn entry() { asm { "..." } }                // no prologue, no epilogue
+```
+
+- A function takes up to 6 parameters, in `r0`..`r5`.
+- Calls clobber `r0`..`r5`, so **copy a parameter into a `reg` if you need
+  it after a call**.
+- The prologue saves exactly the callee-saved registers the body writes.
+  The assembly lists them, for example
+  `callee-saved regs written (saved/restored): rbx r12`.
+- `naked fn` has no prologue and no epilogue.
+- `main() -> u64` is the entry point. Its return value is the exit code.
+
+## Two return values
+
+```rust
+fn divmod(a: u64, b: u64) -> (u64, u64) { return a / b, a % b; }
+
+reg q, r = divmod(47, 5);         // new registers
+saved_q, rem = divmod(1000, 7);   // or any existing places
+```
+
+The second value comes back in `rdx` on x86 or `x1` on ARM, the same pair
+`div` produces. In a one-line `match` arm, write `{ return a, b; }`.
+
+## Function pointers
+
+```rust
+static ops: [u64; 3] = [twice, square, plus1];   // the linker fills in addresses
+reg f = [ops + i * 8];
+f(7);                                // call rbx / blr x19
+([ops + 8])(5);                      // call straight through memory
+fn apply(f: u64, v: u64) -> u64 { return f(v); }
+```
+
+A function's name evaluates to its address. Any value can be called.
+
+## Calling C: `extern fn`
+
+```rust
+extern fn pthread_create(t: *u64, attr: u64, start: u64, arg: u64) -> u64;
+```
+
+On arm64, Ore's calling convention is the C one: arguments in `x0`..`x5`,
+the result in `x0`, `x19`..`x28` callee-saved, `sp` 16-byte aligned. So an
+extern call is just `bl _pthread_create`, and an Ore function can be handed
+to C as a callback. On macOS, C symbols get Mach-O's `_` prefix; Ore
+symbols keep their names.
+
+## The parameter-after-call warning
+
+Parameters arrive in `r0`..`r5`, and every call may overwrite those, so
+reading a parameter after a call is almost always a bug. The compiler warns:
+
+```rust title="warn.ore"
+fn g() { }
+fn f(a: u64) -> u64 {
+    g();
+    return a;
+}
+```
+
+```text
+warning: warn.ore:4: `a` lives in r0, which the call to `g` may have overwritten (r0..r5 are caller-saved); copy it into a `reg` before the call
+    | return a;
+    = note: the call is at warn.ore:3
+```
+
+The check follows branches, and walks loops twice so that a call at the
+bottom of a loop is caught by a read at the top.
+
+## System calls (macOS)
+
+```rust
+syscall(SYS_WRITE, STDOUT, "hi\n", 3);   // mov x16, #4; svc #0x80
+reg e: i64 = write(99, "x", 1);          // -9: failures come back as -errno
+```
+
+The call number goes in `x16` and the arguments in `x0`..`x5`. The kernel
+sets the carry flag on error, and Ore turns that into a negative errno, the
+Linux convention. `std/os.ore` wraps `exit`, `write`, `getpid` and
+`thread_id`.

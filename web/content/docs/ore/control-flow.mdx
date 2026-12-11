@@ -1,0 +1,62 @@
+---
+title: Control flow
+description: if, while, loop, for, repeat, short-circuit conditions and CPU flags as conditions.
+---
+
+## Branches and loops
+
+```rust
+if a < b { } else if a == b { } else { }
+while u32[FR] & TXFF != 0 { }       // Rust precedence: (x & M) != 0
+loop { if done { break; } }
+for i in 0..n { continue; }          // i in a register; n re-evaluated each pass
+if x > 3 && x < 8 || x == 15 { }     // short-circuit, compiles to jumps
+```
+
+- `for i in a..b` counts from `a` up to `b - 1`. The counter lives in a
+  callee-saved register, and `b` is evaluated again on every pass.
+- `&&`, `||` and `!` short-circuit: they compile to jumps, not to values.
+- `break` and `continue` work in every loop. Inside a `match`, they apply to
+  the enclosing loop.
+
+## `repeat`
+
+```rust
+repeat 10 { sum += 3; }   // counter in a callee-saved register: sub + jnz / subs + b.ne
+repeat n { }              // n == 0: skipped by one compare up front
+```
+
+## CPU flags as conditions
+
+After `cmp a, b;`, `test a, b;`, or `x += y;` / `x -= y;` / `x &= y;`, the
+very next `if` can test the flags that instruction left behind.
+
+```rust
+lo += 0x20;
+if carry { hi += 1; }               // 128-bit add
+
+cmp x, y;
+if below { } else if zero { } else { }   // else-if reuses the same flags
+
+test status, 0x80;
+if !zero { }
+
+n -= 1;
+if zero { break; }                   // exactly `sub` + `jz`
+```
+
+| Flag | After | x86 | ARM |
+|---|---|---|---|
+| `zero`, `negative` | anything | `je` / `js` | `b.eq` / `b.mi` |
+| `carry` | `+=` | `jc` | `b.cs` |
+| `carry` (= borrow) | `-=`, `cmp` | `jc` | `b.cc`: ARM's C flag is inverted after a subtraction, and the compiler flips it for you |
+| `overflow` | `+=`, `-=`, `cmp` | `jo` | `b.vs` |
+| `below`, `above` (unsigned), `less`, `greater` (signed) | `cmp`, `-=` | `jb` `ja` `jl` `jg` | `b.lo` `b.hi` `b.lt` `b.gt` |
+
+On ARM, flag-setting uses `adds`, `subs` and `ands`, because plain `add`
+leaves the flags alone.
+
+Reading a flag that something else may have overwritten, or one that has no
+meaning (`below` after `test`), is a compile error.
+
+`match` is covered in [Structs, enums and match](/docs/ore/structs-enums-match#match).

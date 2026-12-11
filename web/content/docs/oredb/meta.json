@@ -1,0 +1,5 @@
+{
+  "title": "oredb",
+  "root": false,
+  "pages": ["index", "wal-mirror", "event-store", "from-ore", "---Reference---", "cli"]
+}

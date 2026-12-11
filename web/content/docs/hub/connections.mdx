@@ -1,0 +1,78 @@
+---
+title: Environments and connections
+description: Save PostgreSQL connections once, keep their passwords on the server, and control writes and replication per connection.
+---
+
+A **connection** is a saved PostgreSQL login. An **environment** groups
+connections by where they run, for example `local`, `staging` or
+`production`. Both belong to one organization and are managed on the
+**Environments** page.
+
+## Create an environment
+
+People with `environment:create` click **New environment** and give it a
+name (up to 60 characters) and an optional description. Deleting an
+environment deletes its connections too. The databases themselves are not
+touched.
+
+## Add a connection
+
+People with `connection:create` add a connection to an environment:
+
+| Field | Notes |
+|---|---|
+| Name | Shown in the console's connection list, e.g. `orders primary`. |
+| Host, Port | Letters, digits, dots, dashes, colons and brackets. |
+| Database, User | No spaces or quotes. |
+| Password | Optional. When you edit a connection, leave it empty to keep the saved one. |
+| SSL | `disable`, `prefer`, `require` or `verify-full`. Ore Hub's SQL client connects without TLS for `disable` and `prefer`, with TLS but no certificate check for `require`, and with a certificate check for `verify-full`. |
+| Read-only | On by default. |
+| Replication | Off by default. |
+
+**Test** connects and reports the server version, whether it is a standby,
+its `wal_level` and how long the connection took. You can test before saving.
+
+## How passwords are kept
+
+- The password is encrypted with **AES-256-GCM** before it is stored, using
+  the 32-byte `CONNECTION_KEY` from the server's environment. Each password
+  gets its own random 12-byte IV. The stored value looks like
+  `v1.<iv>.<tag>.<ciphertext>`.
+- The password is **never sent to the browser**. Pages only learn whether a
+  connection has a password.
+- For SQL, the server decrypts it and connects with the `pg` driver.
+- For `oredb wal-dump` and `oredb mirror`, the server passes the password to
+  oredb in the `PGPASSWORD` environment variable. The connection string on
+  oredb's command line has host, port, user and database only, so the
+  password doesn't appear in the process list. oredb, like libpq, reads
+  `PGPASSWORD` when the connection string has no password.
+
+## Read-only connections
+
+A read-only connection runs every console session with
+`SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`, whatever the
+member's roles allow. A session can write only when **both** are true:
+
+- the connection is not read-only, and
+- the member has the `query:write` permission.
+
+The console shows `read-only session` or `read-write session` next to the
+connection picker. See [Console](/docs/hub/console).
+
+## Replication connections
+
+Turn on **Replication** when the user has PostgreSQL's `REPLICATION`
+attribute and `pg_hba.conf` allows it a `replication` connection. Only then
+does the console allow `oredb wal-dump` and `oredb mirror` on it. A standby
+works, and is the usual choice: oredb reads WAL from it and re-reads changed
+pages from it, so the primary does no extra work. See
+[The WAL mirror](/docs/oredb/wal-mirror).
+
+## Who sees what
+
+| Who | Sees |
+|---|---|
+| Anyone in the organization | The **Environments** page: connection names, database names, and the read-only and replication badges. |
+| People with `connection:create` or `connection:update` | Also host, port, user and SSL mode. |
+| People with `connection:use` | **Test** and **Console** buttons on each connection. The console's connection list shows name and database only. |
+| Nobody | The password. |

@@ -1,0 +1,171 @@
+---
+title: Getting started
+description: Install the tools, build orec, and run a program on QEMU and natively on macOS.
+---
+
+<Steps>
+<Step>
+
+### Install the tools (macOS)
+
+```bash title="Terminal"
+brew install rust llvm lld qemu
+```
+
+QEMU boots the bare-metal `x86` and `arm` images. The `arm-macos` target
+is linked with `xcrun clang` against libSystem.
+
+</Step>
+<Step>
+
+### Build the compiler
+
+From the repository root:
+
+```bash title="Terminal"
+cargo build --release
+```
+
+The compiler is `target/release/orec`. It has no Rust dependencies.
+`cargo test` runs the test suite on all three targets.
+
+</Step>
+<Step>
+
+### Run a program
+
+<Tabs items={["arm-macos", "arm", "x86"]}>
+<Tab value="arm-macos">
+
+```bash title="Terminal"
+orec run examples/hello.ore --target arm-macos
+```
+
+```text
+Hello from Ore!
+running on AArch64
+squares: 1 4 9 16 25
+```
+
+A native macOS program. It runs until it exits; there is no time limit
+unless you pass `--timeout`.
+
+</Tab>
+<Tab value="arm">
+
+```bash title="Terminal"
+orec run examples/hello.ore --target arm
+```
+
+```text
+Hello from Ore!
+running on AArch64
+squares: 1 4 9 16 25
+```
+
+A bare-metal AArch64 kernel booted in `qemu-system-aarch64 -M virt`. Output
+goes through the PL011 UART.
+
+</Tab>
+<Tab value="x86">
+
+```bash title="Terminal"
+orec run examples/hello.ore --target x86
+```
+
+```text
+Hello from Ore!
+running on x86-64
+squares: 1 4 9 16 25
+```
+
+A bare-metal x86-64 kernel booted in `qemu-system-x86_64`. Output goes
+through the 16550 UART. `x86` is the default target.
+
+</Tab>
+</Tabs>
+
+`fn main() -> u64` returns the exit code: the process's exit code on macOS,
+QEMU's exit code on bare metal. QEMU runs stop after 10 seconds unless you
+pass `--timeout`.
+
+</Step>
+<Step>
+
+### Look at the assembly
+
+```bash title="Terminal"
+orec asm examples/hello.ore --target arm
+```
+
+Every Ore line appears as a comment above its instructions. For this function:
+
+```rust title="add.ore"
+fn add(a: u64, b: u64) -> u64 {
+    return a + b;
+}
+```
+
+`orec asm add.ore --target arm` prints:
+
+```text
+// ---- fn add ----
+// params: a: u64 in r0 (x0), b: u64 in r1 (x1)
+// callee-saved regs written (saved/restored): none; stack frame: 0 bytes
+    .global add
+    .balign 4
+add:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+                                        // add.ore:2 | return a + b;
+    mov x9, x0
+    add x9, x9, x1
+    mov x0, x9
+    b .Ladd_return
+.Ladd_return:
+    ldp x29, x30, [sp], #16
+    ret
+```
+
+and `--target x86`:
+
+```text
+# ---- fn add ----
+# params: a: u64 in r0 (rdi), b: u64 in r1 (rsi)
+# callee-saved regs written (saved/restored): none; stack frame: 0 bytes
+    .global add
+    .balign 4
+add:
+                                        # add.ore:2 | return a + b;
+    mov rax, rdi
+    add rax, rsi
+    jmp .Ladd_return
+.Ladd_return:
+    ret
+```
+
+</Step>
+</Steps>
+
+## More examples
+
+```bash title="Terminal"
+orec run examples/timer.ore --target arm          # a real timer interrupt, 10 Hz
+orec run examples/threads.ore --target arm-macos  # 8 threads on 8 cores, atomics vs races
+orec run examples/ui_demo.ore --target arm-macos  # interactive text UI (also x86/arm with --timeout 0)
+orec run examples/gui_demo.ore --target arm-macos # a native macOS window (AppKit)
+orec run examples/oml/app.oml --target arm-macos  # QML-style markup, logic in Ore
+orec expand examples/import_demo.ore              # see what import pasted where
+```
+
+## Compile errors
+
+`orec` stops at the first error and points at the line:
+
+```text
+error: bad.ore:3: expected `;`, found `x`
+    | retrun x;
+```
+
+To try Ore without installing anything, use the [Ore IDE](/docs/hub/ide)
+in Ore Hub.

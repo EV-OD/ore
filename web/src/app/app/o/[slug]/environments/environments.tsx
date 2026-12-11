@@ -1,0 +1,253 @@
+"use client";
+import { useState } from "react";
+import Link from "next/link";
+import { toast } from "sonner";
+import { Plug, Plus, Radio, ShieldCheck, Trash2, Pencil, SquareTerminal } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ConfirmButton, Empty, selectClass, useAction } from "@/components/app/kit";
+import { createEnvironment, deleteConnection, deleteEnvironment, saveConnection, testConnection, type ConnInput } from "@/server/actions/env";
+import type { PublicConnection } from "@/server/connections";
+
+type Env = { id: string; name: string; description: string | null };
+type Can = { envCreate: boolean; envDelete: boolean; connCreate: boolean; connUpdate: boolean; connDelete: boolean; connUse: boolean };
+
+export function Environments({ slug, envs, conns, can }: { slug: string; envs: Env[]; conns: PublicConnection[]; can: Can }) {
+  const { run, pending } = useAction();
+  const [newEnv, setNewEnv] = useState(false);
+  const [editing, setEditing] = useState<{ envId: string; conn?: PublicConnection } | null>(null);
+  const test = (id: string) =>
+    run(() => testConnection(slug, null, id), undefined, (r) =>
+      toast.success(`Connected in ${r.ms} ms`, { description: `${r.version}${r.standby ? ", standby" : ""}, wal_level=${r.walLevel}` }),
+    );
+  return (
+    <div className="space-y-10">
+      {can.envCreate && (
+        <div className="flex justify-end">
+          <Button onClick={() => setNewEnv(true)}>
+            <Plus /> New environment
+          </Button>
+        </div>
+      )}
+      {envs.length === 0 && (
+        <Empty title="No environments yet" action={can.envCreate && <Button onClick={() => setNewEnv(true)}>New environment</Button>}>
+          {can.envCreate ? "Start with one, like production or staging, then add its database connections." : "An admin adds environments and connections. Ask them for access."}
+        </Empty>
+      )}
+      {envs.map((e) => {
+        const list = conns.filter((c) => c.environmentId === e.id);
+        return (
+          <section key={e.id}>
+            <div className="flex items-end justify-between gap-4 border-b pb-2">
+              <div>
+                <h2 className="text-lg font-semibold">{e.name}</h2>
+                {e.description && <p className="text-sm text-muted-foreground">{e.description}</p>}
+              </div>
+              <div className="flex gap-1">
+                {can.connCreate && (
+                  <Button variant="outline" size="sm" onClick={() => setEditing({ envId: e.id })}>
+                    <Plus /> Connection
+                  </Button>
+                )}
+                {can.envDelete && (
+                  <ConfirmButton
+                    title={`Delete ${e.name}?`}
+                    description={`Its ${list.length} connection(s) are deleted too. This can't be undone.`}
+                    confirm="Delete environment"
+                    onConfirm={() => run(() => deleteEnvironment(slug, e.id), "Environment deleted")}
+                  >
+                    <Trash2 /> <span className="sr-only">Delete environment</span>
+                  </ConfirmButton>
+                )}
+              </div>
+            </div>
+            {list.length === 0 ? (
+              <p className="py-4 text-sm text-muted-foreground">No connections in this environment.</p>
+            ) : (
+              <ul className="divide-y">
+                {list.map((c) => (
+                  <li key={c.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
+                    <Plug className="size-4 text-muted-foreground" />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium">{c.name}</p>
+                      <p className="truncate font-mono text-xs text-muted-foreground">
+                        {"host" in c ? `${c.username}@${c.host}:${c.port}/${c.database}` : `database ${c.database}`}
+                      </p>
+                    </div>
+                    <div className="flex gap-1.5">
+                      {c.readOnly ? <Badge variant="secondary"><ShieldCheck /> read-only</Badge> : <Badge variant="outline">read-write</Badge>}
+                      {c.replication && <Badge variant="secondary"><Radio /> replication</Badge>}
+                    </div>
+                    <div className="flex gap-1">
+                      {can.connUse && (
+                        <>
+                          <Button variant="ghost" size="sm" disabled={pending} onClick={() => test(c.id)}>Test</Button>
+                          <Button variant="ghost" size="sm" render={<Link href={`/app/o/${slug}/console?c=${c.id}`} />}>
+                            <SquareTerminal /> Console
+                          </Button>
+                        </>
+                      )}
+                      {can.connUpdate && (
+                        <Button variant="ghost" size="sm" onClick={() => setEditing({ envId: e.id, conn: c })}>
+                          <Pencil /> <span className="sr-only">Edit</span>
+                        </Button>
+                      )}
+                      {can.connDelete && (
+                        <ConfirmButton
+                          title={`Delete ${c.name}?`}
+                          description="Members lose access to this database through Ore Hub. The database itself is not touched."
+                          confirm="Delete connection"
+                          onConfirm={() => run(() => deleteConnection(slug, c.id), "Connection deleted")}
+                        >
+                          <Trash2 /> <span className="sr-only">Delete</span>
+                        </ConfirmButton>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        );
+      })}
+      <EnvDialog open={newEnv} onClose={() => setNewEnv(false)} slug={slug} />
+      {editing && <ConnDialog key={editing.conn?.id ?? editing.envId} slug={slug} envs={envs} init={editing} onClose={() => setEditing(null)} />}
+    </div>
+  );
+}
+
+function EnvDialog({ open, onClose, slug }: { open: boolean; onClose: () => void; slug: string }) {
+  const { run, pending } = useAction();
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent>
+        <form
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            const f = new FormData(ev.currentTarget);
+            run(() => createEnvironment(slug, { name: String(f.get("name")), description: String(f.get("description") ?? "") }), "Environment created", onClose);
+          }}
+          className="space-y-4"
+        >
+          <DialogHeader>
+            <DialogTitle>New environment</DialogTitle>
+            <DialogDescription>For example production, staging, or a customer&apos;s site.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="env-name">Name</Label>
+            <Input id="env-name" name="name" required autoFocus />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="env-desc">Description (optional)</Label>
+            <Input id="env-desc" name="description" />
+          </div>
+          <DialogFooter>
+            <Button type="submit" disabled={pending}>Create environment</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ConnDialog({ slug, envs, init, onClose }: { slug: string; envs: Env[]; init: { envId: string; conn?: PublicConnection }; onClose: () => void }) {
+  const { run, pending } = useAction();
+  const c = init.conn && "host" in init.conn ? init.conn : undefined;
+  const [v, setV] = useState<ConnInput>({
+    environmentId: init.envId,
+    name: c?.name ?? "",
+    host: c?.host ?? "",
+    port: c?.port ?? 5432,
+    database: c?.database ?? "postgres",
+    username: c?.username ?? "",
+    password: "",
+    sslmode: (c?.sslmode as ConnInput["sslmode"]) ?? "prefer",
+    replication: init.conn?.replication ?? false,
+    readOnly: init.conn?.readOnly ?? true,
+  });
+  const set = (k: keyof ConnInput) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setV({ ...v, [k]: e.target.value });
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(() => saveConnection(slug, v, init.conn?.id), init.conn ? "Connection saved" : "Connection added", onClose);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>{init.conn ? `Edit ${init.conn.name}` : "Add a connection"}</DialogTitle>
+            <DialogDescription>
+              The password is encrypted before it is stored. Members with the connection:use permission can query through it without seeing it.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid grid-cols-6 gap-3">
+            <Field className="col-span-6 sm:col-span-3" label="Name"><Input value={v.name} onChange={set("name")} required placeholder="orders primary" /></Field>
+            <Field className="col-span-6 sm:col-span-3" label="Environment">
+              <select className={selectClass} value={v.environmentId} onChange={set("environmentId")}>
+                {envs.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+              </select>
+            </Field>
+            <Field className="col-span-4" label="Host"><Input value={v.host} onChange={set("host")} required placeholder="db.internal" /></Field>
+            <Field className="col-span-2" label="Port"><Input value={String(v.port)} onChange={set("port")} inputMode="numeric" required /></Field>
+            <Field className="col-span-3" label="Database"><Input value={v.database} onChange={set("database")} required /></Field>
+            <Field className="col-span-3" label="User"><Input value={v.username} onChange={set("username")} required autoComplete="off" /></Field>
+            <Field className="col-span-6 sm:col-span-4" label={init.conn?.hasPassword ? "Password (leave empty to keep the saved one)" : "Password"}>
+              <Input type="password" value={v.password} onChange={set("password")} autoComplete="new-password" />
+            </Field>
+            <Field className="col-span-6 sm:col-span-2" label="SSL">
+              <select className={selectClass} value={v.sslmode} onChange={set("sslmode")}>
+                {["disable", "prefer", "require", "verify-full"].map((m) => <option key={m}>{m}</option>)}
+              </select>
+            </Field>
+          </div>
+          <div className="space-y-3 rounded-lg border p-3">
+            <Toggle checked={v.readOnly} onChange={(b) => setV({ ...v, readOnly: b })} title="Read-only" text="Every session runs as read-only, whatever a member's role allows." />
+            <Toggle checked={v.replication} onChange={(b) => setV({ ...v, replication: b })} title="Replication" text="The user has the REPLICATION attribute, so oredb can stream WAL from this server (a standby works)." />
+          </div>
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={pending}
+              onClick={() =>
+                run(() => testConnection(slug, v, init.conn?.id), undefined, (r) =>
+                  toast.success(`Connected in ${r.ms} ms`, { description: `${r.version}${r.standby ? ", standby" : ""}` }),
+                )
+              }
+            >
+              Test
+            </Button>
+            <Button type="submit" disabled={pending}>{init.conn ? "Save connection" : "Add connection"}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function Field({ label, children, className }: { label: string; children: React.ReactNode; className?: string }) {
+  return (
+    <label className={`space-y-1.5 ${className ?? ""}`}>
+      <span className="text-sm font-medium">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function Toggle({ checked, onChange, title, text }: { checked: boolean; onChange: (b: boolean) => void; title: string; text: string }) {
+  return (
+    <label className="flex items-start gap-3">
+      <Switch checked={checked} onCheckedChange={onChange} className="mt-0.5" />
+      <span>
+        <span className="text-sm font-medium">{title}</span>
+        <span className="block text-xs text-muted-foreground">{text}</span>
+      </span>
+    </label>
+  );
+}

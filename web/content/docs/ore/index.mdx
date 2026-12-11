@@ -1,0 +1,80 @@
+---
+title: The Ore language
+description: A small systems language that reads like a normal programming language but maps almost one to one onto machine instructions.
+---
+
+Ore is a systems language one step above assembly. You write variables,
+loops, functions, structs and `match`; the compiler, `orec`, turns each
+line into a short, predictable run of instructions. The same source builds
+for three targets:
+
+| Target | What you get | Runs on |
+|---|---|---|
+| `x86` | a bare-metal x86-64 kernel image | `qemu-system-x86_64` |
+| `arm` | a bare-metal AArch64 kernel image | `qemu-system-aarch64 -M virt` |
+| `arm-macos` | a normal macOS arm64 program (Mach-O) | a Mac, natively: syscalls, threads, every core |
+
+## The one rule
+
+Every Ore line becomes a short, predictable instruction sequence, and the
+assembly output shows each source line as a comment above its instructions.
+Nothing is hidden: no allocator, no runtime, no implicit stack frames.
+
+```rust title="examples/hello.ore"
+import "std/serial.ore";      // the whole file is pasted right here
+
+fn main() -> u64 {
+    puts("Hello from Ore!\n");
+
+    #[x86] { puts("running on x86-64\n"); }
+    #[arm] { puts("running on AArch64\n"); }
+
+    // a for loop: `i` lives in a callee-saved register
+    puts("squares:");
+    for i in 1..6 {
+        putc(' ');
+        put_dec(i * i);
+    }
+    putc('\n');
+
+    return 0;
+}
+```
+
+<Callout type="info">
+  Code blocks on this site highlight Ore as Rust, because the highlighter
+  has no Ore grammar. The syntax is close enough to read.
+</Callout>
+
+## What is in the language
+
+- Variables in registers (`reg`), on the stack (`let`), in data (`static`)
+  and compile-time constants (`const`). Portable registers `r0`–`r11` and
+  physical ones like `@rax` and `@x19`.
+- Integer types `u8`…`u64`, `i8`…`i64`, pointers, arrays, structs with C
+  layout or explicit offsets, enums.
+- Memory access with assembly brackets: `[p]`, `u32[addr]`, `[p + 8]`.
+- `if`, `while`, `loop`, `for`, `repeat`, `match` with real jump tables, and
+  CPU flags as conditions.
+- Functions with up to 6 parameters and up to two return values, function
+  pointers, `extern fn` calls into C, inline `asm`.
+- Interrupt handlers and vector tables on bare metal; syscalls, threads and
+  atomics on macOS.
+- `import`, which pastes a file in place.
+
+## What it doesn't do yet
+
+- No floating point, no structs passed by value, no `static` inside a
+  function, no local struct or array initializers.
+- At most 6 arguments; atomics are 64-bit only; `match` patterns must be constants.
+- No register spilling: running out of `reg` registers is a compile error.
+- No optimizer beyond small peepholes. Errors stop at the first one.
+- No Linux, Windows, x86-64 macOS or RISC-V targets.
+- Exit codes on x86 QEMU are limited to 0–127.
+
+<Cards>
+  <Card title="Getting started" href="/docs/ore/getting-started" description="Build orec and run a program on each target." />
+  <Card title="Variables and memory" href="/docs/ore/variables-and-memory" description="Registers, types, memory brackets and bit fields." />
+  <Card title="Standard library" href="/docs/ore/standard-library" description="Every module in std/ and what it provides." />
+  <Card title="Compiler CLI" href="/docs/ore/compiler-cli" description="orec expand, asm, build and run." />
+</Cards>

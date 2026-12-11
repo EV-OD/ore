@@ -1,0 +1,237 @@
+---
+title: Standard library
+description: The modules in std/, which targets they support, and what each function does.
+---
+
+The standard library is written in Ore and lives in `std/`. Import a module
+with `import "std/<name>.ore";`. Every std file guards itself with `#once`,
+so importing a module twice, or two modules that share `os.ore`, is safe.
+
+| Module | Targets | Provides |
+|---|---|---|
+| [`io`](#io) | all | `putc`, `puts`, number printing |
+| [`os`](#os) | all | `exit`; raw syscalls on macOS |
+| [`thread`](#thread) | macOS | `spawn`, `join`, `cpu_count`, `sleep_ms` |
+| [`sync`](#sync) | all | a spinlock |
+| [`timer`](#timer) | bare metal | a periodic timer interrupt |
+| [`multicore`](#multicore) | bare metal | wake the other cores, `core_id` |
+| [`sched`](#sched) | bare metal | a preemptive multicore scheduler |
+| [`ui`](#ui) | all | a text UI over ANSI escape codes |
+| [`gui`](#gui) | macOS | native AppKit windows and controls |
+| [`dom`](#dom-and-oml) | macOS | the DOM behind `.oml` markup |
+| [`pgmirror`](#pgmirror) | macOS | live PostgreSQL tables through oredb |
+| `serial`, `qemu` | all | kept for older programs; they import `io` and `os` |
+
+## io
+
+Text output on every target: a 16550 UART through I/O ports on x86, the
+PL011 UART (memory-mapped) on ARM, the `write()` system call on macOS.
+
+| Function | Does |
+|---|---|
+| `putc(c: u8)` | Print one byte. |
+| `puts(s: *u8)` | Print a zero-terminated string. On macOS it is one `write()`, so lines from different threads don't mix. |
+| `write_bytes(p: *u8, n: u64)` | Print `n` raw bytes. |
+| `put_dec(n: u64)` | Print an unsigned number in decimal. |
+| `put_int(n: i64)` | Print a signed number. |
+| `put_hex(n: u64)` | Print a number in hexadecimal. |
+
+## os
+
+| Function | Targets | Does |
+|---|---|---|
+| `exit(code: u64)` | all | Stop the program from anywhere. On x86 QEMU it writes to the `isa-debug-exit` port 0xF4; on ARM it uses semihosting; on macOS the `exit` syscall. |
+| `write(fd, buf, len) -> i64` | macOS | The `write` syscall. Failures come back as `-errno`. |
+| `getpid() -> u64` | macOS | The process id. |
+| `thread_id() -> u64` | macOS | A unique id for the calling thread. |
+
+It also defines the XNU syscall numbers (`SYS_EXIT`, `SYS_READ`,
+`SYS_WRITE`, `SYS_GETPID`, …) and `STDOUT`.
+
+## thread
+
+OS threads on macOS, through pthreads. The kernel schedules them across
+every core, so this is also how a macOS program uses multiple cores.
+
+| Function | Does |
+|---|---|
+| `spawn(f, arg) -> u64` | Run `f(arg)` on a new thread. `f` is a normal `fn worker(arg: u64) -> u64`. |
+| `join(t) -> u64` | Wait for the thread; returns `f`'s return value. |
+| `cpu_count() -> u64` | The number of cores (`hw.ncpu`). |
+| `sleep_ms(ms)` | Sleep. |
+
+`examples/threads.ore` runs 8 threads and shows a plain `x += 1` losing
+updates while `atomic_add` gets the exact count.
+
+## sync
+
+A test-and-test-and-set spinlock built on the atomic intrinsics. Works on
+every target.
+
+| Function | Does |
+|---|---|
+| `lock(l: *u64)` | Spin until the lock is free, then take it. |
+| `unlock(l: *u64)` | Release it (a store-release). |
+| `try_lock(l: *u64) -> u64` | Take it if free: 1 if you got it, 0 if it was busy. |
+
+```rust
+static l: u64;      // 0 = free, 1 = held
+lock(&l);  /* critical section */  unlock(&l);
+```
+
+## timer
+
+A periodic timer interrupt on bare metal: the 8259 PIC and 8254 PIT on x86,
+the GICv2 and generic timer on ARM.
+
+| Function | Does |
+|---|---|
+| `timer_start(hz)` | Program the hardware to interrupt `hz` times a second. |
+| `timer_ack()` | Call from your `isr`: acknowledge and re-arm. |
+| `lapic_timer_start(hz)` | x86: a per-core local APIC timer. |
+
+Wire it to a handler with `vectors`:
+
+```rust
+#[x86] { vectors { 32 => on_tick } }    // PIC IRQ0 remapped to vector 32
+#[arm] { vectors { irq => on_tick } }   // every IRQ goes through one slot
+```
+
+## multicore
+
+| Function | Does |
+|---|---|
+| `core_id() -> u64` | Which core is running, 0 to 3. |
+| `cores_start(entry)` | Wake every secondary core running `entry(core)`. The entry never returns. |
+
+On ARM it uses the PSCI `CPU_ON` firmware call. On x86 it copies a
+16→32→64-bit trampoline to physical 0x8000 and wakes the cores with INIT
+and STARTUP IPIs. Limited to 4 cores (`-smp 4`). On macOS, use `thread`.
+
+## sched
+
+A preemptive round-robin scheduler on the timer interrupt, for bare metal.
+
+| Function | Does |
+|---|---|
+| `sched_spawn(f, arg) -> u64` | Add a task that runs `f(arg)` on any free core. Returns 0 when all slots are taken. |
+| `sched_start(hz)` | Turn on the timer and start scheduling. Never returns. |
+
+Limits: 12 task slots that are never freed (tasks can't exit); no sleep,
+block, yield or priorities; 4 cores and 64 KiB stacks.
+
+## ui
+
+A text UI for every target, using ANSI escape codes: over the serial port on
+bare metal (QEMU forwards them to your terminal), on stdout on macOS.
+Drawing goes into a 16 KiB buffer; nothing appears until `ui_flush()`.
+
+| Function | Does |
+|---|---|
+| `ui_begin()` / `ui_end()` | Enter full-screen mode (alternate screen, hidden cursor, raw keys) / restore the terminal. |
+| `ui_flush()` | Send everything drawn so far, in one write. |
+| `ui_clear()`, `ui_goto(x, y)` | Clear the screen; move the cursor (column, row, from 0). |
+| `ui_text(x, y, s)`, `ui_puts(s)`, `ui_putc(c)`, `ui_num(n)` | Draw text and numbers. |
+| `ui_fg(color)`, `ui_bg(color)`, `ui_bold()`, `ui_reverse()`, `ui_reset()` | Colors and styles. `Color.Black`…`Color.White` (0–7), `Color.Gray`…`Color.BrightWhite` (8–15). |
+| `ui_fill(x, y, w, h, ch)` | A rectangle of one character. |
+| `ui_box(x, y, w, h)` | A line-drawn frame. |
+| `ui_panel(x, y, w, h, title, color)` | A cleared box with a title. |
+| `ui_bar(x, y, w, value, max, color)` | A progress bar. |
+| `ui_list(x, y, w, items, n, sel)` | A menu: `items` is an array of string addresses, `sel` is highlighted. |
+| `ui_key()` | The next key, or `KEY_NONE`. Never waits. |
+| `ui_wait_key()` | Wait for a key. |
+| `ui_sleep_ms(ms)` | Pause. |
+
+Keys are plain characters, plus `KEY_UP`, `KEY_DOWN`, `KEY_LEFT`,
+`KEY_RIGHT`, `KEY_ENTER`, `KEY_ESC`, `KEY_BACKSPACE` and `KEY_TAB`. The
+screen is assumed to be 80×24. In QEMU, run with `--timeout 0` and type `q`
+to quit a demo; Ctrl-C reaches QEMU itself.
+
+## gui
+
+Native macOS windows and controls through AppKit, in pure Ore: the library
+calls the Objective-C runtime (`objc_getClass`, `sel_registerName`,
+`objc_msgSend`) like any C library. Coordinates are from the top-left.
+
+| Function | Does |
+|---|---|
+| `gui_init()` | Once, at startup. |
+| `gui_window(w, h, title)` | Open the window (one per program). |
+| `gui_label`, `gui_heading(x, y, w, h, text) -> view` | Static text; large bold text. |
+| `gui_button(x, y, w, h, title, id) -> view` | A button. A click is the event `(EV_BUTTON, id)`. |
+| `gui_checkbox(x, y, w, h, title, id) -> view` | A checkbox. Toggling is `(EV_BUTTON, id)`. |
+| `gui_progress(x, y, w, h) -> view` | A progress bar, 0–100. |
+| `gui_input(x, y, w, h, hint) -> view` | An editable text field. |
+| `gui_set_text(view, s)`, `gui_set_num(view, n)`, `gui_set_progress(view, v)` | Change a control. |
+| `gui_checked(view)`, `gui_get_text(view, buf, max)` | Read a checkbox (0/1) or a field's text (returns the length). |
+| `gui_click(view)` | Press a button from code. |
+| `gui_poll()`, `gui_wait(ms)` | The next event as `kind, value`: `EV_NONE`, `EV_BUTTON` (the id), `EV_KEY` (a key, as in `ui`), `EV_CLOSE`. `gui_poll` never waits. |
+| `gui_snapshot(path)` | Save the window as a PNG. Returns 1 on success. |
+
+```rust
+import "std/gui.ore";
+
+gui_init();
+gui_window(440, 300, "Ore GUI demo");
+gui_button(320, 88, 100, 30, "Add", 1);          // 1 = the event id
+loop {
+    reg kind, value = gui_wait(30);               // up to 30 ms
+    if kind == EV_CLOSE { break; }
+    if kind == EV_BUTTON && value == 1 { /* ... */ }
+}
+```
+
+Limits: one window, fixed pixel layout, no menus, lists, images, mouse
+coordinates or custom drawing.
+
+## dom and OML
+
+`std/dom.ore` is a tree of nodes over AppKit views, and the runtime behind
+`.oml` files: QML-style markup for native macOS UIs, with the logic in Ore.
+
+```qml title="TaskItem.oml"
+Row {
+    spacing: 8
+    property alias title: label.text      // TaskItem_set_title(item, s) / TaskItem_title(item)
+    property alias done: box.checked      // TaskItem_set_done(item, 1) / TaskItem_done(item)
+    CheckBox { id: box; onToggled: task_toggled(dom_parent(this)) }
+    Text { id: label; width: 300 }
+    Button { text: "Remove"; onClicked: remove_task(dom_parent(this)) }
+}
+```
+
+There's no markup interpreter: `import "X.oml"` translates the markup into
+Ore and pastes it. A file `TaskItem.oml` becomes
+`fn new_TaskItem(parent: u64) -> u64`. Handlers call Ore directly
+(`onClicked: add_task()`), and non-literal values are live bindings that
+re-run after every event (`value: percent_done()`). Errors point at `.oml`
+lines. Run a root `.oml` file directly with
+`orec run examples/oml/app.oml --target arm-macos`.
+
+| | DOM functions |
+|---|---|
+| Find | `dom_find("id")`, `dom_find_in(node, "id")` (ids inside a component instance are local to it) |
+| Walk | `dom_parent`, `dom_first_child`, `dom_next_sibling`, `dom_child_count`, `dom_kind` |
+| Read and write | `dom_text` / `dom_set_text`, `dom_set_num`, `dom_value` / `dom_set_value`, `dom_checked` / `dom_set_checked`, `dom_visible` / `dom_set_visible`, `dom_set_enabled`, `dom_set_color`, `dom_set_font`, `dom_set_placeholder`, `dom_set_radius`, `dom_set_x/_y/_width/_height/_spacing/_padding` |
+| Create and delete | `dom_new(DOM_TEXT, parent)`, `new_<Component>(parent)`, `dom_remove(node)`, `dom_clear(node)` |
+| Events | `dom_on_click(node, f)`, `dom_on_accept(node, f)`, `dom_bind(node, f)`, `dom_run(root)`, `dom_step(ms)`, `dom_quit()` |
+
+Elements: Window, Column, Row, Item, Rectangle, Text, Button, CheckBox,
+TextField, ProgressBar. Everything has `id x y width height visible
+onCreated`. Limits: macOS only, one window, no anchors, grids, scroll
+views, list models or state properties inside components.
+
+## pgmirror
+
+Live copies of PostgreSQL tables, backed by oredb. See
+[Using oredb from Ore](/docs/oredb/from-ore) for the full API and an example.
+
+| Function | Does |
+|---|---|
+| `oredb_open(conninfo, tables) -> m` | Start mirroring a comma-separated list of tables. 0 on failure. |
+| `oredb_next(m, timeout_ms) -> op` | Wait for the next change: `PG_INSERT`, `PG_UPDATE`, `PG_DELETE`, `PG_NONE` or `PG_ERROR`. |
+| `oredb_table`, `oredb_key`, `oredb_lsn` | The current change's table, primary key and WAL position. |
+| `oredb_ncols`, `oredb_colname(m, i)`, `oredb_value(m, which, i)` | Columns of the current change; `which` is `PG_OLD` or `PG_NEW`. |
+| `oredb_row_count(m, table)` | Rows currently mirrored. |
+| `oredb_error()`, `oredb_close(m)` | The last error; stop mirroring. |
+| `pg_print_change(m, op)` | Print a change as one line. |

@@ -1,0 +1,127 @@
+---
+title: Organizations and permissions
+description: How the super admin sets up users and organizations, how members get roles, and what each permission allows.
+---
+
+## Users and organizations (super admin)
+
+Super admins manage the whole site at **Users & organizations**
+(`/app/admin`). There they can:
+
+- **create a user** with a name, email and password. Leave the password
+  empty and Ore Hub generates one and shows it once. Tick *super admin* to
+  give the new account the site-wide role;
+- give or take away the super admin role (not your own);
+- ban or unban a user, with an optional reason (not yourself);
+- **reset a password**. Ore Hub generates a new one, shows it once, and signs
+  the user out everywhere;
+- delete a user (not yourself);
+- **create an organization**: a name, an optional address (slug), and the
+  person who administers it. That person becomes the organization's `owner`.
+  The address is derived from the name if you leave it empty, and must be unused;
+- delete an organization, here or from its **Settings** page. This removes
+  its members, environments, connections, roles, saved searches and Ore
+  files from Ore Hub. Its log files on disk are left for you to remove.
+
+A super admin opens any organization at `/app/o/<slug>` with every
+permission, whether or not they are a member.
+
+Anyone can change their own password on the **Profile** page, and can sign
+out their other sessions there.
+
+## Members
+
+People with the `member:create` permission (owners and admins by default)
+add members on the **Members** page by email, with one or more roles.
+
+- If no account has that email, Ore Hub creates one and shows a one-time
+  password. Pass it to the new member; they can change it on their profile.
+- If the account exists, it is added as it is.
+
+Rules that Ore Hub enforces:
+
+- Only an owner (or a super admin) can give someone the `owner` role or
+  change an owner's roles.
+- Only a super admin can remove an owner.
+- You can't remove yourself, and you can't take away your own `owner` or
+  `admin` role. Ask another admin.
+
+## Built-in roles
+
+Built-in roles can't be edited. ✓ means the role has the permission.
+
+| Permission | owner | admin | member | viewer |
+|---|:-:|:-:|:-:|:-:|
+| `environment`: create, update, delete | ✓ | ✓ | | |
+| `connection`: create, update, delete | ✓ | ✓ | | |
+| `connection`: use | ✓ | ✓ | ✓ | |
+| `query`: run | ✓ | ✓ | ✓ | |
+| `query`: write | ✓ | ✓ | | |
+| `oredb`: wal, mirror | ✓ | ✓ | | |
+| `logs`: read | ✓ | ✓ | ✓ | ✓ |
+| `logs`: ingest, manage | ✓ | ✓ | | |
+| `ore`: run | ✓ | ✓ | ✓ | |
+| `member`: create, update, delete | ✓ | ✓ | | |
+| `invitation`: create, cancel | ✓ | ✓ | | |
+| `organization`: update | ✓ | ✓ | | |
+| `organization`: delete | ✓ | | | |
+| `ac` (roles): create, update, delete | ✓ | ✓ | | |
+| `ac` (roles): read | ✓ | ✓ | ✓ | |
+
+## Permissions
+
+| Group | Action | Allows |
+|---|---|---|
+| Environments (`environment`) | `create`, `update`, `delete` | Create, rename and delete environments. Deleting one deletes its connections. |
+| Database connections (`connection`) | `create`, `update`, `delete` | Add, edit and delete connections. People who can create or edit connections also see host, port, user and SSL mode. |
+| | `use` | Open the console on a connection, without seeing its password. |
+| SQL (`query`) | `run` | Run read-only queries. |
+| | `write` | Run statements that change data, on connections that aren't read-only. |
+| oredb (`oredb`) | `wal` | Stream WAL records with `oredb wal-dump`. |
+| | `mirror` | Mirror tables with `oredb mirror`. |
+| Logs (`logs`) | `read` | Search logs, save searches, and run `oredb explain`. |
+| | `ingest` | Create and revoke ingest keys. |
+| | `manage` | Set retention. |
+| Ore (`ore`) | `run` | Open the IDE, check, build and run Ore programs. |
+| Members (`member`) | `create`, `update`, `delete` | Add members, change their roles, remove them. |
+| Invitations (`invitation`) | `create`, `cancel` | Part of the permission model, but Ore Hub has no invitation screen: members are added directly. |
+| Organization (`organization`) | `update` | Rename the organization in **Settings**. |
+| | `delete` | Part of the permission model. In Ore Hub only a super admin deletes an organization. |
+| Roles (`ac`) | `create`, `read`, `update`, `delete` | Create, view, edit and delete custom roles. |
+
+Pages follow the same permissions. For example, the **Console** appears only
+with `connection:use`, **Logs** with `logs:read`, and the **Ore IDE** with
+`ore:run`.
+
+## Custom roles
+
+On the **Roles** page, people with `ac:create` define roles with exactly the
+permissions they tick from the table above.
+
+- Names use 2 to 31 lowercase letters, digits or dashes, and start with a
+  letter. Built-in role names are taken.
+- Renaming a role renames it on every member who has it.
+- A role can't be deleted while a member still has it.
+
+## Combining roles
+
+A member can have several roles. Their permissions are the **union** of all
+of them. For example, `viewer` plus a custom role `db-reader` with
+`connection:use` and `query:run` can search logs and run read-only SQL, but
+can't run Ore programs or stream WAL.
+
+## Activity
+
+The **Activity** page is the organization's audit log. It is visible to
+people with `member:update` or `organization:update`.
+
+| Kind | Recorded when |
+|---|---|
+| `sql` | A SQL statement runs in the console: the text, the connection, row count, time, and the error if it failed. |
+| `oredb` | An `oredb wal-dump` or `oredb mirror` session ends: the command, the connection, lines printed and duration. |
+| `logs` | Someone searches the logs: the filters and the number of matches. |
+| `ore` | Someone runs an Ore program: the `orec run` command, exit status and time. |
+| `admin` | Someone adds or removes a member, changes roles, or creates or edits a custom role. |
+
+Failed entries are shown in red. Filter by kind with the buttons at the top.
+The page shows 100 entries at a time; **Older** loads the next 100.

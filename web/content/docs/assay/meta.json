@@ -1,0 +1,5 @@
+{
+  "title": "Assay",
+  "root": false,
+  "pages": ["index", "syntax", "explain"]
+}

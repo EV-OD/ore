@@ -1,0 +1,56 @@
+---
+title: oredb
+description: Live copies of PostgreSQL tables from a standby's physical WAL, and an event store for logs.
+---
+
+oredb is a Rust library and command-line tool with two parts:
+
+- **The WAL mirror.** It keeps live copies of PostgreSQL tables by
+  following a standby's **physical** WAL. There's no logical decoding,
+  `wal_level` stays at its default `replica`, and nothing changes on the
+  primary. You get every committed INSERT, UPDATE and DELETE.
+- **The event store.** A single-node store for logs and events: a
+  write-ahead log with group commit, compressed column parts with per-block
+  bloom filters, background merges and retention.
+
+On top of both sits [Assay](/docs/assay), a query language. Its parser and
+`explain` exist; queries don't run yet.
+
+## Status
+
+| Part | State |
+|---|---|
+| WAL mirror | Built. Tested live on PostgreSQL 16 and 17 with a randomized end-to-end test. 14, 15 and 18 are written from their source headers but not run live yet. |
+| `wal-dump` | Built. On the test cluster its output matches `pg_waldump` record for record (843 of 843 compared). |
+| Event store | Built (phase 2). Verified by scan tests, a SIGKILL crash test and benchmarks. |
+| Assay | Parser and `explain` built. Execution on the store is phase 3. |
+
+## Who uses it
+
+- **Ore programs**, through `std/pgmirror.ore`, which links oredb's C
+  interface. See [Using oredb from Ore](/docs/oredb/from-ore).
+- **Rust programs**, through `oredb::Mirror`:
+
+  ```rust
+  let mut m = oredb::Mirror::open(conninfo, &["public.orders"])?;
+  while let Some(change) = m.next(Duration::from_secs(1))? {
+      /* change.op, change.key, change.old, change.new */
+  }
+  ```
+
+- **Ore Hub**, which runs the `oredb` binary for the console's
+  `wal-dump`, `mirror` and `explain` commands and for each organization's
+  log store.
+
+## Build
+
+```bash title="Terminal"
+cd oredb
+cargo build --release      # target/release/oredb and target/release/liboredb.a
+```
+
+<Cards>
+  <Card title="The WAL mirror" href="/docs/oredb/wal-mirror" description="How it works, supported versions, limits and the test cluster." />
+  <Card title="The event store" href="/docs/oredb/event-store" description="Write path, parts, blooms, merges, retention and numbers." />
+  <Card title="CLI reference" href="/docs/oredb/cli" description="Every command and flag." />
+</Cards>

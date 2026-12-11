@@ -13,6 +13,11 @@
 //!   oredb store stats --dir D
 //!   oredb store scan  --dir D [--since 1h] [--label k=v] [--word w] [--field k=v] [--limit 20]
 //!   oredb store compact --dir D
+//!   oredb store retain --dir D --older-than 30d   drop parts whose newest event is older
+//!   oredb store ingest --dir D < events.jsonl
+//!       JSON lines: {"time": ns|ms|s|"RFC 3339", "labels": {..}, "msg": "..", "fields": {..}};
+//!       other top-level keys become fields. Prints {"ingested": N}.
+//!   scan and stats take --json (one JSON object per line, stats last)
 //!       the event store: generate synthetic logs, show stats, search
 
 use oredb::lsn::Lsn;
@@ -293,7 +298,50 @@ fn store_cmd(args: &[String]) -> Result<(), String> {
         }
         "stats" => {
             let s = Store::open(&dir, Options { background: false, ..Default::default() }).map_err(|e| e.0)?;
-            print_stats(&s);
+            if args.iter().any(|a| a == "--json") {
+                let st = s.stats();
+                let (from, to) = s.time_range();
+                println!(
+                    "{}",
+                    serde_json::json!({"parts": st.parts, "parts_by_level": st.parts_by_level, "rows_in_parts": st.rows_in_parts,
+                        "memtable_rows": st.memtable_rows, "streams": st.streams, "blocks": st.blocks, "part_bytes": st.part_bytes,
+                        "bloom_bytes": st.bloom_bytes, "min_time": from, "max_time": to})
+                );
+            } else {
+                print_stats(&s);
+            }
+            Ok(())
+        }
+        "ingest" => {
+            use std::io::BufRead as _;
+            let s = Store::open(&dir, Options { background: false, ..Default::default() }).map_err(|e| e.0)?;
+            let mut batch = Vec::new();
+            let mut total = 0u64;
+            let now = now_ns();
+            for (i, line) in std::io::stdin().lock().lines().enumerate() {
+                let line = line.map_err(|e| e.to_string())?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                batch.push(json_event(&line, now).map_err(|e| format!("line {}: {e}", i + 1))?);
+                if batch.len() >= 10_000 {
+                    s.insert(&batch).map_err(|e| e.0)?;
+                    total += batch.len() as u64;
+                    batch.clear();
+                }
+            }
+            s.insert(&batch).map_err(|e| e.0)?;
+            total += batch.len() as u64;
+            s.close().map_err(|e| e.0)?;
+            println!("{}", serde_json::json!({ "ingested": total }));
+            Ok(())
+        }
+        "retain" => {
+            let older = arg(args, "--older-than").ok_or("retain needs --older-than, e.g. 30d")?;
+            let d = oredb::assay::Duration::parse(&older).ok_or(format!("--older-than needs a duration like 30d, got `{older}`"))?;
+            let s = Store::open(&dir, Options { background: false, ..Default::default() }).map_err(|e| e.0)?;
+            let n = s.retain_before(now_ns() - d.nanos as i64).map_err(|e| e.0)?;
+            println!("{}", serde_json::json!({ "parts_dropped": n }));
             Ok(())
         }
         "compact" => {
@@ -311,14 +359,23 @@ fn store_cmd(args: &[String]) -> Result<(), String> {
                 let d = oredb::assay::Duration::parse(&since).ok_or(format!("--since needs a duration like 1h, got `{since}`"))?;
                 f.from = Some(now_ns() - d.nanos as i64);
             }
+            if let Some(v) = arg(args, "--from") {
+                f.from = Some(v.parse().map_err(|_| "--from takes nanoseconds since the epoch")?);
+            }
+            if let Some(v) = arg(args, "--to") {
+                f.to = Some(v.parse().map_err(|_| "--to takes nanoseconds since the epoch")?);
+            }
             let limit = num(args, "--limit", 20)?;
+            let json = args.iter().any(|a| a == "--json");
             let mut shown = 0;
             let out = std::io::stdout();
             let mut out = out.lock();
             let t0 = Instant::now();
             let st = s
                 .scan(&f, |labels, r| {
-                    if shown < limit {
+                    if shown < limit && json {
+                        let _ = writeln!(out, "{}", row_json(labels, r));
+                    } else if shown < limit {
                         let l: Vec<String> = labels.iter().map(|(k, v)| format!("{k}={v}")).collect();
                         let fl: Vec<String> = r.fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
                         let _ = writeln!(out, "{} {{{}}} {}  {}", r.time, l.join(","), r.msg, fl.join(" "));
@@ -328,6 +385,17 @@ fn store_cmd(args: &[String]) -> Result<(), String> {
                 })
                 .map_err(|e| e.0)?;
             let el = t0.elapsed();
+            if json {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    serde_json::json!({"stats": {"matched": st.rows_matched, "seconds": el.as_secs_f64(), "parts": st.parts,
+                        "parts_skipped": st.parts_skipped, "blocks": st.blocks, "blocks_skipped_time": st.blocks_skipped_time,
+                        "blocks_skipped_stream": st.blocks_skipped_stream, "blocks_skipped_bloom": st.blocks_skipped_bloom,
+                        "rows_read": st.rows_read, "bytes_read": st.bytes_read}})
+                );
+                return Ok(());
+            }
             // a closed pipe (`| head`) is not an error
             let _ = writeln!(
                 out,
@@ -368,5 +436,133 @@ fn store_cmd(args: &[String]) -> Result<(), String> {
             }
         }
         _ => Err("usage: oredb store gen|stats|scan|compact --dir D ...".into()),
+    }
+}
+
+fn value_json(v: &oredb::store::Value) -> serde_json::Value {
+    use oredb::store::Value as V;
+    match v {
+        V::Str(s) => s.clone().into(),
+        V::Int(i) => (*i).into(),
+        V::Float(f) => serde_json::Number::from_f64(*f).map(Into::into).unwrap_or(serde_json::Value::Null),
+        V::Bool(b) => (*b).into(),
+    }
+}
+
+fn row_json(labels: &oredb::store::Labels, r: &oredb::store::Row) -> serde_json::Value {
+    let l: serde_json::Map<_, _> = labels.iter().map(|(k, v)| (k.clone(), v.clone().into())).collect();
+    let f: serde_json::Map<_, _> = r.fields.iter().map(|(k, v)| (k.clone(), value_json(v))).collect();
+    serde_json::json!({"time": r.time, "labels": l, "msg": r.msg, "fields": f})
+}
+
+/// one ingest line; see `store ingest` in the header comment
+fn json_event(line: &str, now: i64) -> Result<oredb::store::Event, String> {
+    use oredb::store::Value as V;
+    use serde_json::Value as J;
+    let J::Object(mut o) = serde_json::from_str::<J>(line).map_err(|e| e.to_string())? else {
+        return Err("each line must be a JSON object".into());
+    };
+    let time = match o.remove("time").or_else(|| o.remove("timestamp")).or_else(|| o.remove("ts")) {
+        None | Some(J::Null) => now,
+        Some(J::Number(n)) => {
+            let x = n.as_f64().ok_or("bad time")?;
+            // guess the unit from the size: s, ms, µs or ns since the epoch
+            (if x < 1e11 { x * 1e9 } else if x < 1e14 { x * 1e6 } else if x < 1e17 { x * 1e3 } else { x }) as i64
+        }
+        Some(J::String(s)) => parse_rfc3339(&s).ok_or(format!("time `{s}` is not RFC 3339 (2026-12-11T10:00:00Z)"))?,
+        Some(_) => return Err("time must be a number or a string".into()),
+    };
+    let mut stream = Vec::new();
+    if let Some(l) = o.remove("labels").or_else(|| o.remove("stream")) {
+        let J::Object(l) = l else { return Err("labels must be an object".into()) };
+        for (k, v) in l {
+            stream.push((k, match v { J::String(s) => s, v => v.to_string() }));
+        }
+    }
+    let msg = match o.remove("msg").or_else(|| o.remove("message")) {
+        Some(J::String(s)) => s,
+        Some(v) => v.to_string(),
+        None => String::new(),
+    };
+    let mut fields = Vec::new();
+    let mut put = |k: String, v: J| {
+        let v = match v {
+            J::String(s) => V::Str(s),
+            J::Bool(b) => V::Bool(b),
+            J::Number(n) => n.as_i64().map(V::Int).unwrap_or_else(|| V::Float(n.as_f64().unwrap_or(0.0))),
+            J::Null => return,
+            v => V::Str(v.to_string()),
+        };
+        fields.push((k, v));
+    };
+    if let Some(f) = o.remove("fields") {
+        let J::Object(f) = f else { return Err("fields must be an object".into()) };
+        for (k, v) in f {
+            put(k, v);
+        }
+    }
+    for (k, v) in o {
+        put(k, v);
+    }
+    Ok(oredb::store::Event { time, stream, msg, fields })
+}
+
+/// 2026-12-11T10:00:00Z, with optional fraction and ±hh:mm offset
+fn parse_rfc3339(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !(b[10] == b'T' || b[10] == b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let n = |a: usize, z: usize| s.get(a..z)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, se) = (n(0, 4)?, n(5, 7)?, n(8, 10)?, n(11, 13)?, n(14, 16)?, n(17, 19)?);
+    let mut i = 19;
+    let mut frac = 0i64;
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        let st = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        let digits = &s[st..i];
+        let mut f: String = digits.chars().take(9).collect();
+        while f.len() < 9 {
+            f.push('0');
+        }
+        frac = f.parse().ok()?;
+    }
+    let off = match &s[i..] {
+        "Z" | "z" => 0,
+        o if o.len() == 6 && (o.starts_with('+') || o.starts_with('-')) => {
+            let v = o[1..3].parse::<i64>().ok()? * 3600 + o[4..6].parse::<i64>().ok()? * 60;
+            if o.starts_with('-') { -v } else { v }
+        }
+        _ => return None,
+    };
+    // days from civil (Howard Hinnant)
+    let (y2, m2) = if mo <= 2 { (y - 1, mo + 9) } else { (y, mo - 3) };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * m2 + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 86_400 + h * 3600 + mi * 60 + se - off) * 1_000_000_000) + frac)
+}
+
+#[cfg(test)]
+mod cli_tests {
+    #[test]
+    fn rfc3339() {
+        assert_eq!(super::parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(super::parse_rfc3339("2026-12-11T10:00:00.5+05:45"), Some(1_796_962_500_500_000_000));
+        assert_eq!(super::parse_rfc3339("2026-12-11"), None);
+    }
+
+    #[test]
+    fn json_events() {
+        let e = super::json_event(r#"{"time": 1700000000000, "labels": {"app": "api"}, "msg": "hi", "status": 500, "ok": false}"#, 0).unwrap();
+        assert_eq!(e.time, 1_700_000_000_000_000_000);
+        assert_eq!(e.stream, vec![("app".to_string(), "api".to_string())]);
+        assert_eq!(e.fields.len(), 2);
+        assert!(super::json_event("[1]", 0).is_err());
     }
 }

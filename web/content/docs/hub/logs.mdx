@@ -1,0 +1,142 @@
+---
+title: Logs
+description: Search the organization's event store, save searches, send events with ingest keys, and set retention.
+---
+
+Each organization has its own oredb [event store](/docs/oredb/event-store).
+The **Logs** page searches it and needs `logs:read`. **Ingest and retention**
+(`/app/o/<slug>/logs/settings`) needs `logs:ingest` or `logs:manage`.
+
+## Search syntax
+
+Type terms into the search box. Every term must match.
+
+| You type | Matches |
+|---|---|
+| `{service=api}` | Events whose stream has the label `service` equal to `api`. Several labels go in one pair of braces, separated by commas: `{service=api, env=prod}`. Quotes inside braces are ignored. |
+| `status=500` | Events with the field `status` equal to `500`. |
+| `timeout` | Events whose message contains the word `timeout`. |
+| `"connection refused"` | The words `connection` and `refused`, each anywhere in the message. Quotes only group the words; they don't make a phrase. |
+
+```text
+{service=api} status=500 timeout
+```
+
+finds events from the `api` stream with `status=500` and the word
+`timeout` in the message. Under the search box, Ore Hub shows how it read
+your query, with labels, fields and words in different colors.
+
+Labels and fields must be exact `key=value` pairs. There are no `!=`,
+ranges, prefixes or `or` yet. Those come with [Assay](/docs/assay).
+
+## Time range
+
+Pick **15m**, **1h** (the default), **6h**, **24h**, **7d**, **30d** or
+**all**. The query and range are kept in the page address
+(`?q=...&since=1h`), so you can share a search as a link.
+
+## Results
+
+Up to 500 events are shown, newest first. When more match, the header says
+how many there are and that the newest 500 are shown. Click an event to see
+its labels and fields. Click a label or field there to add it to the query.
+
+## The statistics bar
+
+Above the results, a bar shows how much of the store the search had to read:
+
+- the number of matching events;
+- rows read, compressed bytes read and time taken;
+- parts skipped, when any were;
+- one colored segment per reason a block was skipped: **outside the time
+  range**, **no matching stream**, **bloom filter: word or value absent**,
+  and the blocks that were **read and decoded**.
+
+A narrow "read" segment means the store's indexes did most of the work. A
+search for a common word reads most blocks, because a bloom filter only
+helps for values that are absent from a block.
+
+## Saved searches
+
+**Save** stores the current query and time range under a name for the whole
+organization. Saved searches appear as buttons under the search box. Anyone
+with `logs:read` can save and delete them.
+
+## Ingest keys
+
+People with `logs:ingest` create keys on **Ingest and retention**. A key
+looks like `ohk_` followed by 32 characters. It is shown **once**; Ore Hub
+stores only its SHA-256 hash and first 10 characters. Revoking a key makes
+senders that use it get `401` from then on. The list shows when each key
+was last used.
+
+## Send events
+
+`POST /api/ingest` with the key as a bearer token. The body is either JSON
+lines (one event per line) or a JSON array of events.
+
+<Tabs items={["JSON lines", "JSON array"]}>
+<Tab value="JSON lines">
+
+```bash title="Terminal"
+curl -X POST http://localhost:3000/api/ingest \
+  -H "Authorization: Bearer $ORE_HUB_KEY" \
+  -H "Content-Type: application/x-ndjson" \
+  --data-binary @- <<'EOF'
+{"time":"2026-12-11T10:00:00Z","labels":{"service":"api","env":"prod"},"msg":"GET /orders 500 upstream timeout","status":500,"took_ms":1830}
+{"time":"2026-12-11T10:00:01Z","labels":{"service":"api","env":"prod"},"msg":"GET /orders 200","status":200,"took_ms":41}
+EOF
+```
+
+</Tab>
+<Tab value="JSON array">
+
+```bash title="Terminal"
+curl -X POST http://localhost:3000/api/ingest \
+  -H "Authorization: Bearer $ORE_HUB_KEY" \
+  -H "Content-Type: application/json" \
+  -d '[{"labels":{"service":"pay"},"msg":"card declined","code":"51"}]'
+```
+
+</Tab>
+</Tabs>
+
+```json title="Response"
+{"ingested":2}
+```
+
+Each event is a JSON object:
+
+| Key | Meaning |
+|---|---|
+| `time` (or `timestamp`, `ts`) | A number of seconds, milliseconds, microseconds or nanoseconds since the epoch (the unit is guessed from the size), or an RFC 3339 string such as `2026-12-11T10:00:00Z` or `2026-12-11T10:00:00.5+05:45`. Missing means now. |
+| `labels` (or `stream`) | An object of stream labels. Keep these few and low-cardinality: service, environment, host. |
+| `msg` (or `message`) | The text that word search looks at. |
+| `fields` | An object of fields. |
+| anything else | Becomes a field too. `null` values are dropped. |
+
+Errors come back as JSON with a status code:
+
+| Status | When |
+|---|---|
+| `401` | No key, a key that doesn't start with `ohk_`, or an unknown or revoked key. |
+| `413` | The body is larger than 50 MB. |
+| `400` | The body isn't valid, for example `line 3: time must be a number or a string`. |
+
+## Retention
+
+People with `logs:manage` set a number of days (1 to 3650) on
+**Ingest and retention**. Saving runs `oredb store retain` at once: every
+part whose newest event is older than that is deleted, and Ore Hub reports
+how many parts were dropped. Leave the field empty to keep everything.
+
+<Callout type="info">
+  Retention runs when you save the setting. Ore Hub doesn't run it on a
+  schedule yet, so save again later to drop parts that have expired since.
+  Retention works on whole parts, so some events older than the limit can
+  stay until their whole part has expired.
+</Callout>
+
+The **Store** panel on the same page shows the number of events, streams
+and parts, bytes on disk, how much of that is bloom filters, and the oldest
+event.

@@ -1,0 +1,98 @@
+---
+title: Using oredb from Ore
+description: Follow live changes of PostgreSQL tables from an Ore program with std/pgmirror.ore.
+---
+
+`std/pgmirror.ore` makes oredb's mirror a built-in Ore library. It calls
+oredb's C interface (`src/ffi.rs`) with `extern fn`, so it needs the
+`arm-macos` target.
+
+## Build the library
+
+```bash title="Terminal"
+cd oredb && cargo build --release
+```
+
+`std/pgmirror.ore` links it with
+
+```rust
+link "-L{ore}/oredb/target/release", "-L{ore}/lib", "-loredb";
+```
+
+where `{ore}` is the Ore installation folder. A release archive ships the
+library ready in `lib/liboredb.a`.
+
+## Example
+
+```rust title="examples/pgmirror.ore"
+import "std/pgmirror.ore";
+
+fn main() -> u64 {
+    reg m = oredb_open("host=127.0.0.1 port=54322 user=oredb password=oredb dbname=oredb", "public.orders");
+    if m == 0 {
+        puts("oredb: ");
+        puts(oredb_error());
+        putc('\n');
+        return 1;
+    }
+    puts("mirroring public.orders: ");
+    put_dec(oredb_row_count(m, "public.orders"));
+    puts(" rows; waiting for changes (stops after 15 s of quiet)\n");
+
+    reg idle = 0;
+    while idle < 15 {
+        reg op: i64 = oredb_next(m, 1000);
+        if op == PG_NONE {
+            idle += 1;
+            continue;
+        }
+        if op == PG_ERROR {
+            puts("oredb: ");
+            puts(oredb_error());
+            putc('\n');
+            break;
+        }
+        idle = 0;
+        pg_print_change(m, op);
+    }
+    puts("now mirroring ");
+    put_dec(oredb_row_count(m, "public.orders"));
+    puts(" rows\n");
+    oredb_close(m);
+    return 0;
+}
+```
+
+Run it against the [test cluster](/docs/oredb/wal-mirror#the-test-cluster),
+then change `public.orders` on the primary (port 54321):
+
+```bash title="Terminal"
+oredb/testenv/pg.sh up
+orec run examples/pgmirror.ore --target arm-macos
+```
+
+```text
+INSERT public.orders [10] id=10 item=from psql qty=3 note=via physical WAL
+UPDATE public.orders [6] id=6 item=new item qty=42 note=hello
+DELETE public.orders [2] id=2 item=item 2 qty=102 note=NULL
+```
+
+## API
+
+| Function | Returns |
+|---|---|
+| `oredb_open(conninfo: *u8, tables: *u8) -> u64` | A mirror handle, or 0 on failure (read `oredb_error()`). `tables` is comma-separated: `"public.orders,public.items"`. Copies the tables before returning. |
+| `oredb_next(m, timeout_ms) -> i64` | The next change: `PG_INSERT` (1), `PG_UPDATE` (2), `PG_DELETE` (3); `PG_NONE` (0) after `timeout_ms` of quiet; `PG_ERROR` (-1) on failure. |
+| `oredb_table(m) -> *u8` | The current change's table, like `public.orders`. |
+| `oredb_key(m) -> *u8` | Its primary key. |
+| `oredb_lsn(m) -> *u8` | Its commit's WAL position. |
+| `oredb_ncols(m) -> u64` | The table's number of columns. |
+| `oredb_colname(m, i) -> *u8` | The name of column `i`, from 0. |
+| `oredb_value(m, which, i) -> *u8` | Column `i` of the old (`PG_OLD`, 0) or new (`PG_NEW`, 1) row, as text. 0 for SQL `NULL`. |
+| `oredb_row_count(m, table) -> u64` | Rows currently mirrored for `table`. |
+| `oredb_error() -> *u8` | The last error. |
+| `oredb_close(m)` | Stop and free the mirror. |
+| `pg_print_change(m, op)` | Print the current change as one line, as in the output above. |
+
+An INSERT has only a new row and a DELETE only an old one; an UPDATE has
+both. Strings are zero-terminated, so `puts` prints them directly.
