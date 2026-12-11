@@ -1,0 +1,21 @@
+// exit: 5
+// Raw system calls: `svc #0x80`, number in x16, result in x0 (-errno on failure).
+import "std/io.ore";
+
+fn main() -> u64 {
+    reg n = write(STDOUT, "raw write syscall\n", 18);
+    puts("wrote ");
+    put_dec(n);
+    puts(" bytes\n");
+
+    reg e: i64 = write(99, "x", 1);        // fd 99 isn't open
+    if e == -EBADF { puts("bad fd -> -EBADF\n"); }
+
+    if getpid() > 1 { puts("getpid ok\n"); }
+
+    // calling the syscall built-in directly
+    syscall(SYS_WRITE, STDOUT, "direct\n", 7);
+
+    exit(5);                               // SYS_exit
+    return 0;
+}

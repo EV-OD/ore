@@ -1,0 +1,25 @@
+// exit: 0
+// std/ui.ore draws the same bytes on every target, and ui_key() never waits.
+import "std/ui.ore";
+
+static items: [u64; 3] = ["first", "second", "third"];
+
+fn main() -> u64 {
+    ui_begin();
+    ui_panel(0, 0, 30, 7, "Panel", Color.Cyan);
+    ui_list(2, 1, 26, items, 3, 1);
+    ui_bar(2, 5, 20, 3, 4, Color.Green);       // 3/4 full: 15 of 20 cells
+    ui_fg(Color.BrightYellow);
+    ui_bg(Color.Blue);
+    ui_text(32, 0, "n = ");
+    ui_num(1234567);
+    ui_reset();
+    ui_fill(32, 2, 5, 2, '#');
+    ui_box(40, 2, 6, 3);
+    ui_flush();
+
+    reg k = ui_key();                          // no input: returns at once
+    ui_end();
+    if k == KEY_NONE { puts("no key: KEY_NONE\n"); }
+    return 0;
+}

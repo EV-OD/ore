@@ -1,0 +1,65 @@
+// std/os.ore — talking to whatever runs below us.
+//
+//   exit(code)        stop the program, from anywhere
+//   macOS only:       raw system calls — the instruction is `svc #0x80`,
+//                     the call number goes in x16, arguments in x0..x5,
+//                     and the result comes back in x0 (negative = -errno).
+
+#once
+
+#[bare] {
+    #[x86] {
+        // QEMU's isa-debug-exit device: writing to port 0xF4 powers off.
+        fn exit(code: u64) {
+            outb(0xF4, code);
+            loop { }
+        }
+    }
+    #[arm] {
+        // ARM semihosting: `hlt #0xf000` asks the debugger (QEMU) for a service.
+        // x0 = 0x20 (SYS_EXIT_EXTENDED), x1 = pointer to { reason, code }.
+        static exit_args: [u64; 2];
+
+        fn exit(code: u64) {
+            u64[exit_args] = 0x20026;      // ADP_Stopped_ApplicationExit
+            u64[exit_args + 8] = code;
+            @x1 = exit_args;
+            @x0 = 0x20;
+            asm { "hlt #0xf000" }
+            loop { }
+        }
+    }
+}
+
+#[macos] {
+    // XNU BSD system call numbers (bsd/kern/syscalls.master)
+    const STDOUT = 1;
+    const SYS_EXIT = 1;
+    const SYS_READ = 3;
+    const SYS_WRITE = 4;
+    const SYS_GETPID = 20;
+    const SYS_FCNTL = 92;
+    const SYS_THREAD_SELFID = 372;
+
+    const EBADF = 9;
+    const EAGAIN = 35;
+
+    fn exit(code: u64) {
+        syscall(SYS_EXIT, code);
+        loop { }
+    }
+
+    // write(fd, buf, len) -> bytes written, or -errno
+    fn write(fd: u64, buf: *u8, len: u64) -> i64 {
+        return syscall(SYS_WRITE, fd, buf, len);
+    }
+
+    fn getpid() -> u64 {
+        return syscall(SYS_GETPID);
+    }
+
+    // a unique id for the calling thread
+    fn thread_id() -> u64 {
+        return syscall(SYS_THREAD_SELFID);
+    }
+}

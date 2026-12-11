@@ -1,0 +1,79 @@
+// std/pgmirror.ore — live copies of PostgreSQL tables, as a built-in library.
+//
+// Backed by oredb (Rust, ./oredb): it follows a standby's *physical* WAL
+// (wal_level = replica, no logical decoding, nothing to change on the
+// primary), learns which pages each committed transaction touched, and
+// re-reads just those pages from the standby. You get every committed
+// INSERT / UPDATE / DELETE of the tables you name.
+//
+//   reg m = oredb_open("host=... port=... user=... password=... dbname=...", "public.orders,public.items");
+//   if m == 0 { puts(oredb_error()); }
+//   loop {
+//       reg op: i64 = oredb_next(m, 1000);        // PG_NONE after 1 s of quiet
+//       if op == PG_INSERT { ... oredb_table(m), oredb_key(m), oredb_value(m, PG_NEW, i) ... }
+//   }
+//
+// From source, build the library once:  cd oredb && cargo build --release
+// A release archive ships it ready in lib/liboredb.a.
+// macOS only (--target arm-macos).
+
+#once
+
+import once "io.ore";
+
+#[macos] {
+    link "-L{ore}/oredb/target/release", "-L{ore}/lib", "-loredb";
+    // what Rust's standard library needs on macOS
+    link "-framework", "SystemConfiguration";
+    link "-framework", "CoreFoundation";
+    link "-liconv";
+
+    extern fn oredb_open(conninfo: *u8, tables: *u8) -> u64;
+    extern fn oredb_next(m: u64, timeout_ms: u64) -> i64;
+    extern fn oredb_table(m: u64) -> *u8;
+    extern fn oredb_key(m: u64) -> *u8;
+    extern fn oredb_lsn(m: u64) -> *u8;
+    extern fn oredb_ncols(m: u64) -> u64;
+    extern fn oredb_colname(m: u64, i: u64) -> *u8;
+    extern fn oredb_value(m: u64, which: u64, i: u64) -> *u8;
+    extern fn oredb_row_count(m: u64, table: *u8) -> u64;
+    extern fn oredb_error() -> *u8;
+    extern fn oredb_close(m: u64);
+
+    // oredb_next results
+    const PG_ERROR: i64 = -1;
+    const PG_NONE = 0;
+    const PG_INSERT = 1;
+    const PG_UPDATE = 2;
+    const PG_DELETE = 3;
+
+    // oredb_value: which row
+    const PG_OLD = 0;
+    const PG_NEW = 1;
+
+    // print the current change: INSERT public.orders [6] id=6 item=... qty=1
+    fn pg_print_change(m: u64, op: i64) {
+        reg h = m;
+        reg kind: i64 = op;
+        match kind {
+            1 => puts("INSERT "),
+            2 => puts("UPDATE "),
+            3 => puts("DELETE "),
+            _ => puts("? "),
+        }
+        puts(oredb_table(h));
+        puts(" [");
+        puts(oredb_key(h));
+        putc(']');
+        reg which = PG_NEW;
+        if kind == PG_DELETE { which = PG_OLD; }
+        for i in 0..oredb_ncols(h) {
+            putc(' ');
+            puts(oredb_colname(h, i));
+            putc('=');
+            reg v: *u8 = oredb_value(h, which, i);
+            if v == 0 { puts("NULL"); } else { puts(v); }
+        }
+        putc('\n');
+    }
+}

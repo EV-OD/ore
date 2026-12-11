@@ -1,0 +1,72 @@
+// exit: 0
+// Real OS threads on every core, shared memory, atomics and a spinlock.
+import "std/io.ore";
+import "std/thread.ore";
+import "std/sync.ore";
+
+const NTHREADS = 8;
+const ITERS = 200000;
+
+static counter: u64 = 0;           // updated with atomic_add
+static locked_counter: u64 = 0;    // updated under a spinlock
+static the_lock: u64 = 0;
+static handles: [u64; 8];
+static ids: [u64; 8];
+
+// runs on its own thread: arg arrives in r0 (x0), the result leaves in x0
+fn worker(n: u64) -> u64 {
+    reg me = n;
+    u64[ids + me * 8] = thread_id();       // raw syscall: thread_selfid
+
+    repeat ITERS {
+        atomic_add(&counter, 1);           // ldaxr / add / stlxr / cbnz
+    }
+    repeat ITERS / 10 {
+        lock(&the_lock);
+        locked_counter += 1;               // plain load + add + store, made safe by the lock
+        unlock(&the_lock);
+    }
+
+    // this thread's share of a parallel sum
+    reg sum = 0;
+    for i in me * 1000..me * 1000 + 1000 {
+        sum += i;
+    }
+    return sum;
+}
+
+fn main() -> u64 {
+    if cpu_count() > 1 { puts("multiple cores: yes\n"); }
+
+    for i in 0..NTHREADS {
+        u64[handles + i * 8] = spawn(worker, i);
+    }
+    reg total = 0;
+    for i in 0..NTHREADS {
+        total += join(u64[handles + i * 8]);
+    }
+
+    puts("atomic counter ");
+    put_dec(counter);                      // 8 * 200000
+    putc('\n');
+    puts("locked counter ");
+    put_dec(locked_counter);               // 8 * 20000
+    putc('\n');
+    puts("parallel sum ");
+    put_dec(total);                        // 0 + 1 + ... + 7999
+    putc('\n');
+
+    // every thread had its own kernel thread id
+    reg distinct = 0;
+    for i in 0..NTHREADS {
+        reg unique = 1;
+        for j in 0..i {
+            if u64[ids + i * 8] == u64[ids + j * 8] { unique = 0; }
+        }
+        distinct += unique;
+    }
+    puts("distinct thread ids ");
+    put_dec(distinct);
+    putc('\n');
+    return 0;
+}

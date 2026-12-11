@@ -1,0 +1,410 @@
+// std/sched.ore — a preemptive round-robin scheduler on the timer interrupt.
+//
+//   sched_spawn(f, arg)   add a task: runs f(arg) on any free core.
+//                         Returns the task, or 0 when all 12 slots are taken
+//                         (tasks never exit, so slots are never freed)
+//   sched_start(hz)       turn on the timer and start scheduling (never returns)
+//
+// Every core ends up inside sched_start(), which claims a slot for the
+// task it is already running (the "boot task": core 0's main, or the AP's
+// ap_main loop), programs that core's timer and waits for interrupts.
+//
+// From then on the timer isr preempts whichever task runs on the core:
+//
+//   1. hand-written asm copies the interrupted task's registers into its
+//      Task.ctx (the isr_entry frame holds the caller-saved registers; the
+//      callee-saved ones are still in registers and are copied from there)
+//   2. timer_ack() and sched_pick() run as normal Ore calls — the frame
+//      already holds the interrupted registers, so clobbering them is fine
+//   3. sched_pick() walks the task table (under a spinlock: other cores
+//      preempt at the same moment), finds the next READY task after this
+//      one and makes it this core's current task. The old task becomes
+//      SWITCHING, not READY: this core is still running on its stack
+//   4. asm moves the stack pointer onto the new task's stack, builds the
+//      interrupt frame there from the saved registers, and only then marks
+//      the old task READY (store-release). From here on the old stack is
+//      untouched, so another core may safely resume that task
+//   5. the usual iretq/eret lands in the new task
+//
+// The register layouts below match what isr_entry pushes (see
+// src/target/*.rs): x86 pushes 9 scratch registers then the CPU's
+// rip/cs/rflags/rsp/ss frame; ARM pushes x0-x18 + x30 in stp pairs.
+
+#once
+
+import once "sync.ore";
+import once "timer.ore";
+import once "multicore.ore";
+
+const NTASK = 16;          // task slots
+const ST_FREE = 0;         // slot unused
+const ST_READY = 1;        // waiting for a core
+const ST_RUNNING = 2;      // on some core right now
+const ST_SWITCHING = 3;    // just preempted: its core is still on its stack
+const ST_RESERVED = 4;     // claimed by sched_spawn, registers not written yet
+const FIRST_SPAWN = 4;     // slots 0..3 are the cores' boot tasks
+const TASK_SIZE = 304;     // sizeof(Task)
+
+// One task: its saved registers (34 slots: ARM uses all 34 — the 20 pushed
+// frame registers, x19-x28, x29, sp, elr, spsr; x86 uses 20), which slot it
+// is, its state, how many times it has been scheduled and which core ran it
+// last. ctx is first so `[task]` addressing stays simple.
+struct Task {
+    ctx: [u64; 34] @ 0,
+    idx: u64 @ 272,
+    state: u64 @ 280,
+    runs: u64 @ 288,
+    last_core: u64 @ 296,
+}
+static_assert(sizeof(Task) == TASK_SIZE, "Task layout drifted");
+
+static tasks: [Task; 16];            // the task table
+static current: [u64; 8];            // per core: the task running now (address)
+static prev_task: [u64; 8];          // per core: task to mark READY once we left its stack
+static runq_lock: u64;               // guards tasks/current against other cores
+static task_stacks: [u8; 1048576];   // one 64 KiB stack per slot
+static sched_ticks: u64;             // total timer ticks since sched_start
+
+// If a task's function returns, it parks here forever (the scheduler has no
+// "task exit"; write your worker as an endless loop).
+#[bare] {
+    fn sched_never() {
+        loop {
+            wait();
+        }
+    }
+
+    // ---------------------------------------------------------------- spawn
+
+    fn sched_spawn(f: u64, arg: u64) -> u64 {
+        reg entry = f;                       // params live in r0/r1: copy them
+        reg a = arg;                         // before lock() overwrites those
+        // claim a FREE slot (FIRST_SPAWN..NTASK) under the run-queue lock
+        lock(&runq_lock);
+        reg slot = 0;
+        for i in FIRST_SPAWN..NTASK {
+            if u64[tasks + i * TASK_SIZE + 280] == ST_FREE {
+                slot = i;
+                break;
+            }
+        }
+        if slot != 0 {
+            u64[tasks + slot * TASK_SIZE + 280] = ST_RESERVED;   // nobody picks it yet
+        }
+        unlock(&runq_lock);
+        if slot == 0 {
+            return 0;                        // table full
+        }
+        reg p = tasks + slot * TASK_SIZE;
+        u64[p + 272] = slot;
+        u64[p + 288] = 0;
+        u64[p + 296] = 0;
+        for i in 0..34 {                     // zero ctx: everything starts at 0
+            u64[p + i * 8] = 0;
+        }
+        let top: u64 = task_stacks + (slot + 1) * 65536;
+        #[x86] {
+            // ctx[4] = rdi (first argument register), then the iretq frame.
+            // the task starts with rsp pointing at a return address inside
+            // its own slot, so a `ret` from entry parks in sched_never
+            u64[top - 16] = sched_never;
+            u64[p + 4 * 8] = a;
+            u64[p + 15 * 8] = entry;         // rip
+            u64[p + 16 * 8] = 0x08;          // cs (64-bit code on every core)
+            u64[p + 17 * 8] = 0x202;         // rflags: IF = 1
+            u64[p + 18 * 8] = top - 16;      // rsp
+            u64[p + 19 * 8] = 0x10;          // ss
+        }
+        #[arm] {
+            // x30 (return address) is ctx[1], x0 (first argument) is ctx[18],
+            // then sp / elr / spsr. spsr 0x5 = EL1h: run with the EL1 stack.
+            u64[p + 8] = sched_never;
+            u64[p + 18 * 8] = a;
+            u64[p + 31 * 8] = top;
+            u64[p + 32 * 8] = entry;         // elr
+            u64[p + 33 * 8] = 0x5;           // spsr
+        }
+        // publish last: the registers above must be visible before any core
+        // can see READY (store-release / x86 xchg)
+        atomic_store(p + 280, ST_READY);
+        return p;
+    }
+
+    // ---------------------------------------------------------------- pick
+
+    // Called from the timer isr with interrupts masked. Chooses the next task
+    // for this core and returns its address (raw, as u64).
+    fn sched_pick() -> u64 {
+    reg core = core_id();
+    reg cur: *u64 = current;
+    let oldp: u64 = u64[cur + core * 8]; // the task being preempted
+    let base: u64 = tasks;
+    let oldidx: u64 = u64[oldp + 272];
+    let found: u64 = 0;
+    let next: u64 = oldp;
+    lock(&runq_lock);
+    reg i = oldidx;
+    loop {                               // scan onward, wrapping once
+        i += 1;
+        if i == NTASK {
+            i = 0;
+        }
+        if i == oldidx {
+            break;                       // nobody else ready
+        }
+        let st: u64 = u64[base + i * TASK_SIZE + 280];
+        if st == ST_READY {
+            found = 1;
+            next = base + i * TASK_SIZE;
+            break;
+        }
+    }
+    if found == 1 {
+        // not READY yet: this core still runs on oldp's stack until the
+        // restore asm in sched_tick has moved to next's stack
+        u64[oldp + 280] = ST_SWITCHING;
+        u64[prev_task + core * 8] = oldp;
+        u64[next + 280] = ST_RUNNING;
+        u64[next + 296] = core;
+        u64[next + 288] += 1;            // runs
+        u64[cur + core * 8] = next;
+    } else {
+        // self-switch: keep running, but still count the tick
+        u64[oldp + 296] = core;
+        u64[oldp + 288] += 1;
+    }
+    unlock(&runq_lock);
+    return next;
+}
+
+// ---------------------------------------------------------------- start
+
+// Claim this core's boot task, start its timer and wait for preemption.
+// Never returns — the calling task stays alive as this core's boot task.
+fn sched_start(hz: u64) {
+    let h = hz;                          // survives the call below
+    let c: u64 = core_id();
+    let p: u64 = tasks + c * TASK_SIZE;
+    u64[p + 272] = c;
+    u64[p + 280] = ST_RUNNING;
+    u64[p + 288] = 0;
+    u64[p + 296] = c;
+    u64[current + c * 8] = p;
+    #[x86] {
+        // no PIT here: mask every PIC line (the BIOS left IRQ8/RTC enabled
+        // on the default vectors 8..15, which would hit our empty IDT gates)
+        outb(0x20, 0x11);                  // ICW1..ICW4: remap to 32..47
+        outb(0xA0, 0x11);
+        outb(0x21, 32);
+        outb(0xA1, 40);
+        outb(0x21, 4);
+        outb(0xA1, 2);
+        outb(0x21, 1);
+        outb(0xA1, 1);
+        outb(0x21, 0xFF);                  // mask everything
+        outb(0xA1, 0xFF);
+        lapic_timer_start(h);              // each core's own LAPIC timer
+    }
+    #[arm] {
+        timer_start(h);                    // generic timer + GIC are banked
+    }
+    irq_on();
+    loop {
+        wait();                          // wfi / hlt: preempted from here
+    }
+}
+}
+
+// ---------------------------------------------------------------- tick
+
+// The timer isr. asm-only save/restore around three plain Ore calls.
+// isr_entry has already pushed the scratch registers; the asm blocks swap
+// the whole register set with the task table.
+#[bare] {
+    #[x86] {
+        isr sched_tick() {
+            asm {
+                "mov r10d, 0xFEE00020                 # LAPIC id register"
+                "mov r10d, dword ptr [r10]"
+                "shr r10d, 24                         # our APIC id -> core number"
+                "lea r11, [rip + {current}]"
+                "mov r11, [r11 + r10*8]               # the preempted task"
+                "mov rax, [rsp + 0]"
+                "mov [r11 + 0], rax"
+                "mov rax, [rsp + 8]"
+                "mov [r11 + 8], rax"
+                "mov rax, [rsp + 16]"
+                "mov [r11 + 16], rax"
+                "mov rax, [rsp + 24]"
+                "mov [r11 + 24], rax"
+                "mov rax, [rsp + 32]"
+                "mov [r11 + 32], rax"
+                "mov rax, [rsp + 40]"
+                "mov [r11 + 40], rax"
+                "mov rax, [rsp + 48]"
+                "mov [r11 + 48], rax"
+                "mov rax, [rsp + 56]"
+                "mov [r11 + 56], rax"
+                "mov rax, [rsp + 64]"
+                "mov [r11 + 64], rax"
+                "mov [r11 + 72], rbx                  # callee-saved: still live"
+                "mov [r11 + 80], r12"
+                "mov [r11 + 88], r13"
+                "mov [r11 + 96], r14"
+                "mov [r11 + 104], r15"
+                "mov [r11 + 112], rbp"
+                "mov rax, [rsp + 72]"
+                "mov [r11 + 120], rax                 # rip"
+                "mov rax, [rsp + 80]"
+                "mov [r11 + 128], rax                 # cs"
+                "mov rax, [rsp + 88]"
+                "mov [r11 + 136], rax                 # rflags"
+                "mov rax, [rsp + 96]"
+                "mov [r11 + 144], rax                 # rsp"
+                "mov rax, [rsp + 104]"
+                "mov [r11 + 152], rax                 # ss"
+            }
+            timer_ack();
+            atomic_add(&sched_ticks, 1);
+            sched_pick();
+            asm {
+                "mov r10d, 0xFEE00020                 # LAPIC id register"
+                "mov r10d, dword ptr [r10]"
+                "shr r10d, 24                         # re-read: sched_pick updated it"
+                "lea r11, [rip + {current}]"
+                "mov r11, [r11 + r10*8]               # the task to resume"
+                "mov rax, [r11 + 144]                 # its saved rsp"
+                "sub rax, 112                         # room for 9 registers + the iretq frame"
+                "mov rsp, rax                         # off the old task's stack for good"
+                "mov rax, [r11 + 0]"
+                "mov [rsp + 0], rax"
+                "mov rax, [r11 + 8]"
+                "mov [rsp + 8], rax"
+                "mov rax, [r11 + 16]"
+                "mov [rsp + 16], rax"
+                "mov rax, [r11 + 24]"
+                "mov [rsp + 24], rax"
+                "mov rax, [r11 + 32]"
+                "mov [rsp + 32], rax"
+                "mov rax, [r11 + 40]"
+                "mov [rsp + 40], rax"
+                "mov rax, [r11 + 48]"
+                "mov [rsp + 48], rax"
+                "mov rax, [r11 + 56]"
+                "mov [rsp + 56], rax"
+                "mov rax, [r11 + 64]"
+                "mov [rsp + 64], rax"
+                "mov rax, [r11 + 120]"
+                "mov [rsp + 72], rax                  # rip"
+                "mov rax, [r11 + 128]"
+                "mov [rsp + 80], rax                  # cs"
+                "mov rax, [r11 + 136]"
+                "mov [rsp + 88], rax                  # rflags"
+                "mov rax, [r11 + 144]"
+                "mov [rsp + 96], rax                  # rsp"
+                "mov rax, [r11 + 152]"
+                "mov [rsp + 104], rax                 # ss"
+                "mov rbx, [r11 + 72]                  # callee-saved, in time"
+                "mov r12, [r11 + 80]"
+                "mov r13, [r11 + 88]"
+                "mov r14, [r11 + 96]"
+                "mov r15, [r11 + 104]"
+                "mov rbp, [r11 + 112]"
+                "lea rax, [rip + {prev_task}]         # now the old task may run elsewhere"
+                "mov rcx, [rax + r10*8]"
+                "test rcx, rcx"
+                "jz 1f"
+                "mov qword ptr [rax + r10*8], 0"
+                "mov qword ptr [rcx + 280], 1         # READY (x86 stores are release)"
+                "1:"
+            }
+        }
+        vectors { 32 => sched_tick }
+    }
+
+    #[arm] {
+        isr sched_tick() {
+            asm {
+                "mrs x9, elr_el1"
+                "mrs x10, spsr_el1"
+                "mrs x11, mpidr_el1"
+                "and x11, x11, #0xff                  // core number"
+                "adrp x12, {current}"
+                "add x12, x12, :lo12:{current}"
+                "ldr x13, [x12, x11, lsl #3]          // the preempted task"
+                "add x14, sp, #16                     // isr_entry's frame"
+                "mov x15, #20                         // copy 20 slots: x0-x18, x30"
+                "1:"
+                "ldr x16, [x14], #8"
+                "str x16, [x13], #8"
+                "subs x15, x15, #1"
+                "b.ne 1b"
+                "stp x19, x20, [x13, #0]              // callee-saved, still live"
+                "stp x21, x22, [x13, #16]"
+                "stp x23, x24, [x13, #32]"
+                "stp x25, x26, [x13, #48]"
+                "stp x27, x28, [x13, #64]"
+                "ldr x16, [sp]                        // x29 (fp) sits below"
+                "str x16, [x13, #80]                  // ctx[30]"
+                "add x16, sp, #176                    // the task's own sp"
+                "str x16, [x13, #88]                  // ctx[31]"
+                "str x9, [x13, #96]                   // ctx[32] elr"
+                "str x10, [x13, #104]                 // ctx[33] spsr"
+            }
+            timer_ack();
+            atomic_add(&sched_ticks, 1);
+            sched_pick();
+            asm {
+                "mrs x11, mpidr_el1"
+                "and x11, x11, #0xff"
+                "adrp x12, {current}"
+                "add x12, x12, :lo12:{current}"
+                "ldr x13, [x12, x11, lsl #3]          // the task to resume"
+                "ldr x14, [x13, #248]                 // ctx[31]: its saved sp"
+                "sub x14, x14, #160"
+                "mov sp, x14                          // sp = new frame base"
+                "ldp x16, x17, [x13, #0]              // rebuild the 20-slot frame"
+                "stp x16, x17, [sp, #0]"
+                "ldp x16, x17, [x13, #16]"
+                "stp x16, x17, [sp, #16]"
+                "ldp x16, x17, [x13, #32]"
+                "stp x16, x17, [sp, #32]"
+                "ldp x16, x17, [x13, #48]"
+                "stp x16, x17, [sp, #48]"
+                "ldp x16, x17, [x13, #64]"
+                "stp x16, x17, [sp, #64]"
+                "ldp x16, x17, [x13, #80]"
+                "stp x16, x17, [sp, #80]"
+                "ldp x16, x17, [x13, #96]"
+                "stp x16, x17, [sp, #96]"
+                "ldp x16, x17, [x13, #112]"
+                "stp x16, x17, [sp, #112]"
+                "ldp x16, x17, [x13, #128]"
+                "stp x16, x17, [sp, #128]"
+                "ldp x16, x17, [x13, #144]"
+                "stp x16, x17, [sp, #144]"
+                "ldr x16, [x13, #240]                 // ctx[30]: its x29"
+                "str x16, [sp, #-16]!                 // where the epilogue pops it"
+                "ldp x19, x20, [x13, #160]            // callee-saved"
+                "ldp x21, x22, [x13, #176]"
+                "ldp x23, x24, [x13, #192]"
+                "ldp x25, x26, [x13, #208]"
+                "ldp x27, x28, [x13, #224]"
+                "ldr x16, [x13, #256]                 // ctx[32] elr"
+                "ldr x17, [x13, #264]                 // ctx[33] spsr"
+                "msr spsr_el1, x17"
+                "msr elr_el1, x16"
+                "adrp x12, {prev_task}                // sp is on the new task's stack now:"
+                "add x12, x12, :lo12:{prev_task}      // the old task may run elsewhere"
+                "ldr x14, [x12, x11, lsl #3]"
+                "cbz x14, 1f"
+                "str xzr, [x12, x11, lsl #3]"
+                "add x14, x14, #280"
+                "mov x15, #1"
+                "stlr x15, [x14]                      // READY, with release ordering"
+                "1:"
+            }
+        }
+        vectors { irq => sched_tick }
+    }
+}

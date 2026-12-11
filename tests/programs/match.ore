@@ -1,0 +1,104 @@
+// exit: 0
+import "std/serial.ore";
+
+enum Op: u8 { Nop, Push, Pop, Add, Mul, Print, Halt = 9 }
+
+static_assert(Op.Halt == 9, "explicit enum values");
+static_assert(Op.Print == 5, "enums count up from the previous value");
+
+// a tiny stack machine: the dispatch `match` becomes a jump table
+static program: [u8; 12] = [1, 6, 1, 7, 4, 5, 1, 100, 3, 5, 0, 9];
+static stack: [u64; 8];
+
+fn run() -> u64 {
+    reg pc: *u8 = program;
+    reg top: *u64 = stack;     // the VM's stack pointer (`sp` is the real one)
+    loop {
+        reg op: Op = [pc];
+        pc += 1;
+        match op {
+            Op.Nop => { }
+            Op.Push => {
+                [top] = [pc] as u64;
+                top += 8;
+                pc += 1;
+            }
+            Op.Pop => { top -= 8; }
+            Op.Add => {
+                top -= 8;
+                u64[top - 8] = u64[top - 8] + [top];
+            }
+            Op.Mul => {
+                top -= 8;
+                u64[top - 8] = u64[top - 8] * [top];
+            }
+            Op.Print => {
+                put_dec(u64[top - 8]);
+                putc('\n');
+            }
+            Op.Halt => break,
+            _ => {
+                puts("bad opcode\n");
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+fn classify(c: u64) -> u64 {
+    // ranges, alternatives and a default: a compare chain
+    match c {
+        '0'..':' => return 1,                 // '0'..='9'
+        'a'..'{' | 'A'..'[' => return 2,      // letters
+        ' ' | '\t' | '\n' => return 3,
+        _ => return 0,
+    }
+    return 0;
+}
+
+fn sign(x: i64) -> u64 {
+    match x {
+        -1 => return 1,
+        0 => return 2,
+        1 => return 3,
+        _ => return 4,
+    }
+    return 0;
+}
+
+fn main() -> u64 {
+    if run() != 0 { return 1; }
+
+    puts("classes:");
+    reg s: *u8 = "a1 Z?";
+    loop {
+        reg c: u8 = [s];
+        if c == 0 { break; }
+        putc(' ');
+        put_dec(classify(c));
+        s += 1;
+    }
+    putc('\n');
+
+    puts("signs:");
+    for i in 0..4 {
+        putc(' ');
+        put_dec(sign(i as i64 - 2));       // -2 -1 0 1
+    }
+    putc('\n');
+
+    // sparse values stay a chain; a big range stays two compares
+    reg hits = 0;
+    for i in 0..3000 {
+        match i {
+            7 | 700 => hits += 1,
+            1000..2000 => hits += 10,
+            _ => { }
+        }
+    }
+    puts("hits ");
+    put_dec(hits);                      // 2 + 10 * 1000
+    putc('\n');
+    return 0;
+}

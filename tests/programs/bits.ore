@@ -1,0 +1,58 @@
+// exit: 0
+import "std/serial.ore";
+
+struct Regs { ctrl: u32 }
+static dev: Regs;
+static_assert(sizeof(Regs) == 4);
+
+fn show(label: *u8, v: u64) {
+    reg x = v;
+    puts(label);
+    put_dec(x);
+    putc('\n');
+}
+
+fn main() -> u64 {
+    // reading bit ranges: shr + and on x86, one ubfx on ARM
+    reg v = 0xABCD_1234;
+    show("v[0..4]   ", v[0..4]);          // 4
+    show("v[4..8]   ", v[4..8]);          // 3
+    show("v[16..32] ", v[16..32]);        // 0xABCD = 43981
+    show("v[31..32] ", v[31..32]);        // top bit of the low word: 1
+
+    // writing bit ranges: and/or masking on x86, one bfi on ARM
+    reg r = 0;
+    r[8..16] = 0xFF;
+    r[0..4] = 0x1F;                       // only the low 4 bits land
+    put_hex(r);                           // 0xff0f
+    putc('\n');
+
+    // on memory: load, mask, merge, store
+    dev.ctrl = 0xFFFF_FFFF;
+    dev.ctrl[4..12] = 0;
+    put_hex(dev.ctrl);                    // 0xfffff00f
+    putc('\n');
+    let w: u64 = 0;
+    w[60..64] = 0xA;
+    put_hex(w);
+    putc('\n');
+
+    // bit intrinsics
+    show("clz(1)      ", clz(1));          // 63
+    show("clz(0)      ", clz(0));          // 64
+    show("ctz(0x80)   ", ctz(0x80));       // 7
+    show("ctz(0)      ", ctz(0));          // 64
+    show("popcount    ", popcount(0xF0F0_0000_0000_0001));   // 9
+    put_hex(bswap64(0x0102_0304_0506_0708));
+    putc('\n');
+    put_hex(bswap32(0x1122_3344));
+    putc('\n');
+    put_hex(bswap16(0xAABB));
+    putc('\n');
+    put_hex(rotl(0x8000_0000_0000_0001, 4));
+    putc('\n');
+    reg n = 8;
+    put_hex(rotr(0x1234, n));             // rotate by a register
+    putc('\n');
+    return 0;
+}

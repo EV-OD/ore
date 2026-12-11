@@ -1,0 +1,97 @@
+// std/timer.ore — a periodic timer interrupt on both CPUs.
+//
+//   timer_start(hz)  program the hardware to interrupt `hz` times a second
+//   timer_ack()      call from your isr: acknowledge + re-arm
+//
+// Wire it to your handler with a vectors block:
+//   #[x86] { vectors { 32 => on_tick } }    // PIC IRQ0 remapped to vector 32
+//   #[arm] { vectors { irq => on_tick } }   // every IRQ goes through one slot
+
+#once
+
+#[x86] {
+    // 8259 PIC + 8254 PIT, the classic PC timer.
+    const PIC1_CMD = 0x20;
+    const PIC1_DATA = 0x21;
+    const PIC2_CMD = 0xA0;
+    const PIC2_DATA = 0xA1;
+    const PIT_CH0 = 0x40;
+    const PIT_MODE = 0x43;
+    const PIT_HZ = 1193182;
+    const TIMER_VECTOR = 32;
+
+    fn timer_start(hz: u64) {
+        reg rate = hz;
+        // remap the PICs so IRQ 0..15 land on vectors 32..47 (0..31 are CPU exceptions)
+        outb(PIC1_CMD, 0x11);              // ICW1: init, expect ICW4
+        outb(PIC2_CMD, 0x11);
+        outb(PIC1_DATA, TIMER_VECTOR);     // ICW2: vector offset
+        outb(PIC2_DATA, TIMER_VECTOR + 8);
+        outb(PIC1_DATA, 4);                // ICW3: slave on IRQ2
+        outb(PIC2_DATA, 2);
+        outb(PIC1_DATA, 1);                // ICW4: 8086 mode
+        outb(PIC2_DATA, 1);
+        outb(PIC1_DATA, 0xFE);             // unmask only IRQ0 (the PIT)
+        outb(PIC2_DATA, 0xFF);
+
+        reg divisor = PIT_HZ / rate;
+        outb(PIT_MODE, 0x36);              // channel 0, lo/hi byte, square wave
+        outb(PIT_CH0, divisor & 0xFF);
+        outb(PIT_CH0, divisor >> 8);
+    }
+
+    fn timer_ack() {
+        outb(PIC1_CMD, 0x20);              // end of interrupt
+        u32[0xFEE000B0] = 0;               // EOI the local APIC too: every
+    }                                      // core's interrupts go through one
+
+    // The other cores have no PIT: each core's local APIC has its own timer
+    // (periodic mode, also vector 32, also needs the EOI above).
+    // QEMU's APIC bus runs at 1 GHz (1 ns per tick).
+    const LAPIC_BUS_HZ = 1000000000;
+
+    fn lapic_timer_start(hz: u64) {
+        reg ticks = LAPIC_BUS_HZ / 16 / hz;   // the divider below slows the clock 16x
+        u32[0xFEE000F0] = u32[0xFEE000F0] | 0x1FF; // enable the APIC (per core!)
+        u32[0xFEE003E0] = 3;               // divide configuration: / 16
+        u32[0xFEE00320] = 32 | 0x20000;    // timer LVT: vector 32, periodic (bit 17)
+        u32[0xFEE00380] = ticks;           // initial count -> starts ticking
+    }
+}
+
+#[arm] {
+    // GICv2 (interrupt controller) + the ARM generic timer, QEMU `virt` board.
+    struct GicDist {
+        ctlr: u32 @ 0x000,
+        isenabler0: u32 @ 0x100,
+    }
+    struct GicCpu {
+        ctlr: u32 @ 0x00,
+        pmr: u32 @ 0x04,                   // priority mask
+        iar: u32 @ 0x0C,                   // interrupt acknowledge
+        eoir: u32 @ 0x10,                  // end of interrupt
+    }
+    const GICD: *GicDist = 0x0800_0000;
+    const GICC: *GicCpu = 0x0801_0000;
+    const TIMER_IRQ = 27;                  // virtual timer (PPI 11 = INTID 27)
+
+    static timer_interval: u64;
+
+    fn timer_start(hz: u64) {
+        reg rate = hz;
+        GICD.ctlr = 1;                     // distributor on
+        GICD.isenabler0 = 1 << TIMER_IRQ;  // enable the timer's interrupt line
+        GICC.pmr = 0xFF;                   // let every priority through
+        GICC.ctlr = 1;                     // CPU interface on
+
+        timer_interval = mrs("cntfrq_el0") / rate;   // counter ticks per period
+        msr("cntv_tval_el0", timer_interval);         // count down from here
+        msr("cntv_ctl_el0", 1);                       // enable, unmasked
+    }
+
+    fn timer_ack() {
+        reg id = GICC.iar;                 // acknowledge: which interrupt?
+        msr("cntv_tval_el0", timer_interval);   // re-arm for the next period
+        GICC.eoir = id;                    // end of interrupt
+    }
+}

@@ -1,0 +1,10 @@
+max+1: carry, zero
+i64 max+1: overflow
+3-5: borrow, negative
+10 below -1 as unsigned
+10 greater than -1 as signed
+bit 2 clear
+bit 3 set
+lt eq gt 
+0x0000000000000002:0x0000000000000010
+sum 15

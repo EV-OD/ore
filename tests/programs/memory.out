@@ -1,0 +1,10 @@
+counter 15
+small 1
+table sum 20
+static string
+table[1] 0x00000000deadbeef
+low byte 0x00000000000000ef
+abcde
+let 42 6
+via ptr 1234
+mix 125

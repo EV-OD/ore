@@ -1,0 +1,29 @@
+// std/sync.ore — a spinlock built on the atomic intrinsics.
+//
+//   static l: u64;      // 0 = free, 1 = held
+//   lock(&l);  ...critical section...  unlock(&l);
+//
+// x86:  atomic_swap = xchg [mem]           (always locked)
+// ARM:  atomic_swap = ldaxr / stlxr loop   (load-acquire, store-release)
+
+#once
+
+fn lock(l: *u64) {
+    reg p: *u64 = l;
+    while atomic_swap(p, 1) != 0 {
+        // someone holds it: spin on plain loads (cheap, keeps the cache line
+        // shared) until it looks free, then try the swap again
+        while atomic_load(p) != 0 {
+            pause();                  // x86 `pause` / ARM `yield`
+        }
+    }
+}
+
+fn unlock(l: *u64) {
+    atomic_store(l, 0);               // release: earlier writes become visible first
+}
+
+// Returns 1 if we got the lock, 0 if it was busy.
+fn try_lock(l: *u64) -> u64 {
+    return atomic_cas(l, 0, 1) == 0;
+}

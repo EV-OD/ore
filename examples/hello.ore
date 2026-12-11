@@ -1,0 +1,23 @@
+// examples/hello.ore — the same source runs on x86-64 and AArch64.
+//
+//   orec run examples/hello.ore --target x86
+//   orec run examples/hello.ore --target arm
+
+import "std/serial.ore";      // the whole file is pasted right here
+
+fn main() -> u64 {
+    puts("Hello from Ore!\n");
+
+    #[x86] { puts("running on x86-64\n"); }
+    #[arm] { puts("running on AArch64\n"); }
+
+    // a for loop: `i` lives in a callee-saved register
+    puts("squares:");
+    for i in 1..6 {
+        putc(' ');
+        put_dec(i * i);
+    }
+    putc('\n');
+
+    return 0;
+}

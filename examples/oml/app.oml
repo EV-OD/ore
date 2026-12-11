@@ -1,0 +1,56 @@
+// app.oml — a task list in Ore's QML-style markup (OML).
+//
+//   orec run examples/oml/app.oml --target arm-macos
+//
+// The layout lives here; the behaviour is plain Ore in logic.ore, called
+// directly from the handlers. Values that aren't literals (summary_text(),
+// percent_done()) are live bindings: they update after every event.
+
+import "logic.ore"
+import "TaskItem.oml"
+
+Window {
+    title: "Ore Tasks"
+    width: 480; height: 440
+
+    Column {
+        padding: 20; spacing: 12
+
+        Text { text: "My tasks"; font: "heading" }
+        Text { id: summary; text: summary_text(); color: "secondary" }
+
+        Row {
+            spacing: 8
+            TextField {
+                id: input
+                width: 330
+                placeholder: "What needs doing?"
+                onAccepted: add_task()
+            }
+            Button { id: addButton; text: "Add"; onClicked: add_task() }
+        }
+
+        Rectangle {
+            color: "quaternaryLabelColor"; radius: 8; padding: 10
+            width: 440; height: 190
+            Column {
+                id: list
+                spacing: 6
+                onCreated: {
+                    // a few tasks to start with, created from Ore
+                    add_named_task(this, "Design the UI in OML");
+                    add_named_task(this, "Call Ore from the markup");
+                    add_named_task(this, "Ship it");
+                }
+            }
+        }
+
+        ProgressBar { width: 440; value: percent_done() }
+
+        Row {
+            spacing: 8
+            Button { id: clearButton; text: "Clear done"; onClicked: remove_done() }
+            Text { id: status; text: "Ready"; color: "secondary" }
+        }
+    }
+}

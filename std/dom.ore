@@ -1,0 +1,650 @@
+// std/dom.ore — a DOM for native macOS UIs: the runtime behind .oml files.
+//
+// Every element is a node in one tree. Built-in kinds map to AppKit views
+// (std/gui.ore); containers lay their children out.
+//
+//   kind           AppKit view                 layout
+//   DOM_WINDOW     NSWindow (the root)          children at their x, y
+//   DOM_ITEM       none                         children at their x, y
+//   DOM_RECT       NSView + CALayer color       children at their x, y
+//   DOM_COLUMN     none                         children top to bottom
+//   DOM_ROW        none                         children left to right
+//   DOM_TEXT       NSTextField (a label)        leaf, sized to its text
+//   DOM_BUTTON     NSButton                     leaf, sized to its title
+//   DOM_CHECKBOX   NSButton (switch)            leaf
+//   DOM_FIELD      NSTextField (editable)       leaf, 200 x 24 by default
+//   DOM_PROGRESS   NSProgressIndicator          leaf, 200 x 20 by default
+//
+// A node is a small number (an index into a static table); 0 means "none".
+//
+// From Ore:
+//   dom_find("id") / dom_find_in(node, "id")         look nodes up by id
+//   dom_parent / dom_first_child / dom_next_sibling / dom_child_count / dom_kind
+//   dom_new(DOM_TEXT, parent)   new_<Component>(parent)   create
+//   dom_remove(node)   dom_clear(node)                    delete (with children)
+//   dom_set_text / dom_text   dom_set_num   dom_set_value / dom_value
+//   dom_set_checked / dom_checked   dom_set_visible / dom_visible
+//   dom_set_enabled   dom_set_color   dom_set_font   dom_set_placeholder
+//   dom_set_x / _y / _width / _height / _spacing / _padding / dom_set_radius
+//   dom_on_click(node, f)   dom_on_accept(node, f)   f is fn(node, key)
+//   dom_bind(node, f)       f(node) runs after every event (a live binding)
+//   dom_run(root)           show the window and handle events until it closes
+//   dom_step(ms)            one round of that (for tests and custom loops)
+//   dom_quit()
+//
+// After each event the DOM re-evaluates all bindings and, if anything that
+// affects sizes changed, lays the tree out again.
+
+#once
+
+import once "gui.ore";
+
+#[macos] {
+    const DOM_MAX = 512;
+
+    const DOM_WINDOW = 1;
+    const DOM_ITEM = 2;
+    const DOM_RECT = 3;
+    const DOM_COLUMN = 4;
+    const DOM_ROW = 5;
+    const DOM_TEXT = 6;
+    const DOM_BUTTON = 7;
+    const DOM_CHECKBOX = 8;
+    const DOM_FIELD = 9;
+    const DOM_PROGRESS = 10;
+
+    struct Node {
+        kind: u64,
+        view: u64,          // the AppKit view, or 0 for pure containers
+        parent: u64,
+        first: u64,         // first child
+        last: u64,          // last child
+        next: u64,          // next sibling
+        id: u64,            // *u8, or 0
+        x: u64,             // position inside an Item/Rectangle/Window
+        y: u64,
+        w: u64,             // explicit size (0 = automatic)
+        h: u64,
+        fx: u64,            // the computed frame, window coordinates
+        fy: u64,
+        fw: u64,
+        fh: u64,
+        spacing: u64,
+        padding: u64,
+        visible: u64,
+        used: u64,
+        on_click: u64,      // fn(node, key)
+        on_accept: u64,
+    }
+    const NODE_SIZE = sizeof(Node);
+
+    static dom_nodes: [Node; 512];
+    static dom_root: u64;
+    static dom_dirty: u64;           // layout needs recomputing
+    static dom_quitting: u64;
+    static dom_interval: u64 = 30;   // ms between timer ticks / event waits
+    static dom_on_timer_fn: u64;
+    static dom_on_key_fn: u64;
+
+    static bind_node: [u64; 512];
+    static bind_fn: [u64; 512];
+    static bind_count: u64;
+
+    fn dom_node(i: u64) -> *Node {
+        return dom_nodes + i * NODE_SIZE;
+    }
+
+    fn dom_streq(a: *u8, b: *u8) -> u64 {
+        reg p: *u8 = a;
+        reg q: *u8 = b;
+        loop {
+            reg c: u8 = [p];
+            if c != [q] { return 0; }
+            if c == 0 { return 1; }
+            p += 1;
+            q += 1;
+        }
+        return 0;
+    }
+
+    // ------------------------------------------------------------- create
+
+    fn dom_alloc() -> u64 {
+        for i in 1..DOM_MAX {
+            reg n: *Node = dom_nodes + i * NODE_SIZE;
+            if n.used == 0 {
+                for f in 0..NODE_SIZE / 8 {
+                    u64[n + f * 8] = 0;
+                }
+                n.used = 1;
+                n.visible = 1;
+                return i;
+            }
+        }
+        puts("dom: out of nodes (DOM_MAX)\n");
+        exit(1);
+        return 0;
+    }
+
+    fn dom_alloc_view(cls_name: *u8) -> u64 {
+        reg name: *u8 = cls_name;
+        reg v = msg_rect(msg(objc_getClass(name), "alloc"), "initWithFrame:", 0, 0, 0, 0);
+        msg1(gui_content, "addSubview:", v);
+        return v;
+    }
+
+    // clicks (and Return in a text field) come back as EV_BUTTON with tag = node
+    fn dom_wire(view: u64, i: u64) {
+        reg v = view;
+        reg idx = i;
+        msg1(v, "setTag:", idx);
+        msg1(v, "setTarget:", gui_target);
+        msg1(v, "setAction:", sel_registerName("clicked:"));
+    }
+
+    fn dom_make_view(kind: u64, i: u64) -> u64 {
+        reg k = kind;
+        reg idx = i;
+        reg v = 0;
+        match k {
+            DOM_RECT => {
+                v = dom_alloc_view("NSView");
+                msg1(v, "setWantsLayer:", 1);
+            }
+            DOM_TEXT => {
+                v = dom_alloc_view("NSTextField");
+                msg1(v, "setEditable:", 0);
+                msg1(v, "setSelectable:", 0);
+                msg1(v, "setBezeled:", 0);
+                msg1(v, "setDrawsBackground:", 0);
+            }
+            DOM_BUTTON => {
+                v = dom_alloc_view("NSButton");
+                msg1(v, "setBezelStyle:", 1);
+                msg1(v, "setTitle:", nsstring(""));
+                dom_wire(v, idx);
+            }
+            DOM_CHECKBOX => {
+                v = dom_alloc_view("NSButton");
+                msg1(v, "setButtonType:", 3);
+                msg1(v, "setTitle:", nsstring(""));
+                dom_wire(v, idx);
+            }
+            DOM_FIELD => {
+                v = dom_alloc_view("NSTextField");
+                dom_wire(v, idx);
+            }
+            DOM_PROGRESS => {
+                v = dom_alloc_view("NSProgressIndicator");
+                msg1(v, "setIndeterminate:", 0);
+                msg_double(v, "setMinValue:", 0);
+                msg_double(v, "setMaxValue:", 100);
+            }
+            _ => { }
+        }
+        return v;
+    }
+
+    // append node i as the last child of p
+    fn dom_link(i: u64, p: u64) {
+        reg idx = i;
+        reg par = p;
+        if par == 0 { return; }
+        reg n: *Node = dom_nodes + idx * NODE_SIZE;
+        reg pn: *Node = dom_nodes + par * NODE_SIZE;
+        n.parent = par;
+        if pn.last == 0 {
+            pn.first = idx;
+        } else {
+            reg ln: *Node = dom_nodes + pn.last * NODE_SIZE;
+            ln.next = idx;
+        }
+        pn.last = idx;
+    }
+
+    fn dom_new(kind: u64, parent: u64) -> u64 {
+        reg k = kind;
+        reg par = parent;
+        if gui_content == 0 {
+            puts("dom: create the Window first\n");
+            exit(1);
+        }
+        reg i = dom_alloc();
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        n.kind = k;
+        n.view = dom_make_view(k, i);
+        dom_link(i, par);
+        dom_dirty = 1;
+        return i;
+    }
+
+    fn dom_window(w: u64, h: u64, title: *u8) -> u64 {
+        reg ww = w;
+        reg hh = h;
+        reg t: *u8 = title;
+        if gui_app == 0 { gui_init(); }
+        gui_window(ww, hh, t);
+        reg i = dom_alloc();
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        n.kind = DOM_WINDOW;
+        n.w = ww;
+        n.h = hh;
+        if dom_root == 0 { dom_root = i; }
+        dom_dirty = 1;
+        return i;
+    }
+
+    // ----------------------------------------------------------- delete
+
+    // free i and everything under it (views, bindings, slots)
+    fn dom_free_tree(i: u64) {
+        reg idx = i;
+        reg n: *Node = dom_nodes + idx * NODE_SIZE;
+        reg c = n.first;
+        while c != 0 {
+            reg nx = u64[dom_nodes + c * NODE_SIZE + Node.next];
+            dom_free_tree(c);
+            c = nx;
+        }
+        if n.view != 0 { msg(n.view, "removeFromSuperview"); }
+        for b in 0..bind_count {
+            if u64[bind_node + b * 8] == idx { u64[bind_node + b * 8] = 0; }
+        }
+        n.used = 0;
+    }
+
+    // take i out of its parent's child list
+    fn dom_unlink(i: u64) {
+        reg idx = i;
+        reg n: *Node = dom_nodes + idx * NODE_SIZE;
+        if n.parent == 0 { return; }
+        reg pn: *Node = dom_nodes + n.parent * NODE_SIZE;
+        reg prev = 0;
+        reg c = pn.first;
+        while c != 0 && c != idx {
+            prev = c;
+            c = u64[dom_nodes + c * NODE_SIZE + Node.next];
+        }
+        if prev == 0 { pn.first = n.next; } else { u64[dom_nodes + prev * NODE_SIZE + Node.next] = n.next; }
+        if pn.last == idx { pn.last = prev; }
+        n.parent = 0;
+        n.next = 0;
+    }
+
+    fn dom_remove(i: u64) {
+        reg idx = i;
+        if idx == 0 { return; }
+        dom_unlink(idx);
+        dom_free_tree(idx);
+        if dom_root == idx { dom_root = 0; }
+        dom_dirty = 1;
+    }
+
+    // remove every child of i
+    fn dom_clear(i: u64) {
+        reg idx = i;
+        loop {
+            reg c = u64[dom_nodes + idx * NODE_SIZE + Node.first];
+            if c == 0 { break; }
+            dom_remove(c);
+        }
+    }
+
+    // ------------------------------------------------------------ navigate
+
+    fn dom_parent(i: u64) -> u64 { return u64[dom_nodes + i * NODE_SIZE + Node.parent]; }
+    fn dom_first_child(i: u64) -> u64 { return u64[dom_nodes + i * NODE_SIZE + Node.first]; }
+    fn dom_next_sibling(i: u64) -> u64 { return u64[dom_nodes + i * NODE_SIZE + Node.next]; }
+    fn dom_kind(i: u64) -> u64 { return u64[dom_nodes + i * NODE_SIZE + Node.kind]; }
+    fn dom_view(i: u64) -> u64 { return u64[dom_nodes + i * NODE_SIZE + Node.view]; }
+
+    fn dom_child_count(i: u64) -> u64 {
+        reg n = 0;
+        reg c = u64[dom_nodes + i * NODE_SIZE + Node.first];
+        while c != 0 {
+            n += 1;
+            c = u64[dom_nodes + c * NODE_SIZE + Node.next];
+        }
+        return n;
+    }
+
+    // depth-first search for `id` under (and including) root
+    fn dom_find_in(root: u64, id: *u8) -> u64 {
+        reg r = root;
+        reg want: *u8 = id;
+        if r == 0 { return 0; }
+        reg n: *Node = dom_nodes + r * NODE_SIZE;
+        if n.id != 0 && dom_streq(n.id, want) != 0 { return r; }
+        reg c = n.first;
+        while c != 0 {
+            reg found = dom_find_in(c, want);
+            if found != 0 { return found; }
+            c = u64[dom_nodes + c * NODE_SIZE + Node.next];
+        }
+        return 0;
+    }
+
+    fn dom_find(id: *u8) -> u64 {
+        return dom_find_in(dom_root, id);
+    }
+
+    // ---------------------------------------------------------- properties
+
+    fn dom_set_id(i: u64, id: *u8) { u64[dom_nodes + i * NODE_SIZE + Node.id] = id; }
+    fn dom_set_x(i: u64, v: u64) { u64[dom_nodes + i * NODE_SIZE + Node.x] = v; dom_dirty = 1; }
+    fn dom_set_y(i: u64, v: u64) { u64[dom_nodes + i * NODE_SIZE + Node.y] = v; dom_dirty = 1; }
+    fn dom_set_width(i: u64, v: u64) { u64[dom_nodes + i * NODE_SIZE + Node.w] = v; dom_dirty = 1; }
+    fn dom_set_height(i: u64, v: u64) { u64[dom_nodes + i * NODE_SIZE + Node.h] = v; dom_dirty = 1; }
+    fn dom_set_spacing(i: u64, v: u64) { u64[dom_nodes + i * NODE_SIZE + Node.spacing] = v; dom_dirty = 1; }
+    fn dom_set_padding(i: u64, v: u64) { u64[dom_nodes + i * NODE_SIZE + Node.padding] = v; dom_dirty = 1; }
+    fn dom_on_click(i: u64, f: u64) { u64[dom_nodes + i * NODE_SIZE + Node.on_click] = f; }
+    fn dom_on_accept(i: u64, f: u64) { u64[dom_nodes + i * NODE_SIZE + Node.on_accept] = f; }
+
+    fn dom_text(i: u64) -> *u8 {
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        if n.view == 0 { return ""; }
+        reg s = 0;
+        if n.kind == DOM_BUTTON || n.kind == DOM_CHECKBOX {
+            s = msg(n.view, "title");
+        } else {
+            s = msg(n.view, "stringValue");
+        }
+        return msg(s, "UTF8String");
+    }
+
+    fn dom_set_text(i: u64, s: *u8) {
+        reg idx = i;
+        reg str: *u8 = s;
+        reg n: *Node = dom_nodes + idx * NODE_SIZE;
+        if n.view == 0 { return; }
+        if str == 0 { str = ""; }
+        if dom_streq(dom_text(idx), str) != 0 { return; }   // bindings call this every round
+        if n.kind == DOM_BUTTON || n.kind == DOM_CHECKBOX {
+            msg1(n.view, "setTitle:", nsstring(str));
+        } else {
+            msg1(n.view, "setStringValue:", nsstring(str));
+        }
+        dom_dirty = 1;                       // text size may have changed
+    }
+
+    fn dom_set_num(i: u64, v: u64) {
+        reg idx = i;
+        reg x = v;
+        let digits: [u8; 24];
+        reg p: *u8 = digits + 23;
+        [p] = 0;
+        loop {
+            p -= 1;
+            [p] = (x % 10 + '0') as u8;
+            x = x / 10;
+            if x == 0 { break; }
+        }
+        dom_set_text(idx, p);
+    }
+
+    fn dom_set_value(i: u64, v: u64) {
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        reg val = v;
+        if n.kind == DOM_PROGRESS {
+            msg_double(n.view, "setDoubleValue:", val);
+            msg1(n.view, "setNeedsDisplay:", 1);   // AppKit skips the redraw when the value drops to the minimum
+        }
+    }
+
+    fn dom_value(i: u64) -> u64 {
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        reg r = 0;
+        if n.kind != DOM_PROGRESS { return 0; }
+        msg(n.view, "doubleValue");          // a double, in d0
+        asm { "fcvtzs {r}, d0" }
+        return r;
+    }
+
+    fn dom_set_checked(i: u64, c: u64) {
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        reg on = c != 0;
+        if n.kind == DOM_CHECKBOX { msg1(n.view, "setState:", on); }
+    }
+
+    fn dom_checked(i: u64) -> u64 {
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        if n.kind != DOM_CHECKBOX { return 0; }
+        return msg(n.view, "state") == 1;
+    }
+
+    fn dom_set_visible(i: u64, v: u64) {
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        reg vis = v != 0;
+        if n.visible != vis {
+            n.visible = vis;
+            dom_dirty = 1;
+        }
+    }
+
+    fn dom_visible(i: u64) -> u64 {
+        return u64[dom_nodes + i * NODE_SIZE + Node.visible];
+    }
+
+    fn dom_set_enabled(i: u64, e: u64) {
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        reg on = e != 0;
+        if n.view != 0 { msg1(n.view, "setEnabled:", on); }
+    }
+
+    fn dom_set_placeholder(i: u64, s: *u8) {
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        reg str: *u8 = s;
+        if n.kind == DOM_FIELD { msg1(n.view, "setPlaceholderString:", nsstring(str)); }
+    }
+
+    // `selector` names an NSColor class method, e.g. "systemRedColor"
+    fn dom_set_color(i: u64, selector: *u8) {
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        reg sel: *u8 = selector;
+        reg color = msg(objc_getClass("NSColor"), sel);
+        if n.kind == DOM_RECT {
+            msg1(msg(n.view, "layer"), "setBackgroundColor:", msg(color, "CGColor"));
+        } else if n.kind == DOM_TEXT {
+            msg1(n.view, "setTextColor:", color);
+        } else if n.view != 0 {
+            msg1(n.view, "setContentTintColor:", color);
+        }
+    }
+
+    fn dom_set_radius(i: u64, r: u64) {
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        reg radius = r;
+        if n.kind == DOM_RECT { msg_double(msg(n.view, "layer"), "setCornerRadius:", radius); }
+    }
+
+    // 0 body, 1 bold, 2 heading, 3 small, 4 large
+    fn dom_set_font(i: u64, f: u64) {
+        reg n: *Node = dom_nodes + i * NODE_SIZE;
+        reg code = f;
+        if n.view == 0 { return; }
+        reg font_cls = objc_getClass("NSFont");
+        reg font = 0;
+        match code {
+            1 => font = msg_double(font_cls, "boldSystemFontOfSize:", 13),
+            2 => font = msg_double(font_cls, "boldSystemFontOfSize:", 20),
+            3 => font = msg_double(font_cls, "systemFontOfSize:", 11),
+            4 => font = msg_double(font_cls, "boldSystemFontOfSize:", 28),
+            _ => font = msg_double(font_cls, "systemFontOfSize:", 13),
+        }
+        msg1(n.view, "setFont:", font);
+        dom_dirty = 1;
+    }
+
+    fn dom_bind(i: u64, f: u64) {
+        reg node = i;
+        reg func = f;
+        if bind_count == 512 {
+            puts("dom: too many bindings\n");
+            return;
+        }
+        u64[bind_node + bind_count * 8] = node;
+        u64[bind_fn + bind_count * 8] = func;
+        bind_count += 1;
+    }
+
+    // re-evaluate every live binding
+    fn dom_refresh() {
+        for b in 0..bind_count {
+            reg node = u64[bind_node + b * 8];
+            if node != 0 {
+                reg f = u64[bind_fn + b * 8];
+                f(node);
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- layout
+
+    fn dom_is_box(k: u64) -> u64 {
+        return k == DOM_WINDOW || k == DOM_ITEM || k == DOM_RECT || k == DOM_COLUMN || k == DOM_ROW;
+    }
+
+    // bottom-up: every node's size (fw, fh)
+    fn dom_measure(i: u64) {
+        reg idx = i;
+        reg n: *Node = dom_nodes + idx * NODE_SIZE;
+        reg k = n.kind;
+        if dom_is_box(k) != 0 {
+            dom_measure_box(idx);
+            return;
+        }
+        let fw: u64 = n.w;
+        let fh: u64 = n.h;
+        if k == DOM_FIELD {
+            if fw == 0 { fw = 200; }
+            if fh == 0 { fh = 24; }
+        } else if k == DOM_PROGRESS {
+            if fw == 0 { fw = 200; }
+            if fh == 0 { fh = 20; }
+        } else if fw == 0 || fh == 0 {
+            reg sw, sh = gui_fitting(n.view);
+            if fw == 0 { fw = sw + 4; }
+            if fh == 0 { fh = sh; }
+        }
+        n.fw = fw;
+        n.fh = fh;
+    }
+
+    fn dom_measure_box(i: u64) {
+        reg idx = i;
+        reg n: *Node = dom_nodes + idx * NODE_SIZE;
+        reg k = n.kind;
+        let cw: u64 = 0;
+        let ch: u64 = 0;
+        let count: u64 = 0;
+        reg c = n.first;
+        while c != 0 {
+            reg cn: *Node = dom_nodes + c * NODE_SIZE;
+            if cn.visible != 0 {
+                dom_measure(c);
+                if k == DOM_COLUMN {
+                    if count > 0 { ch += n.spacing; }
+                    ch += cn.fh;
+                    if cn.fw > cw { cw = cn.fw; }
+                } else if k == DOM_ROW {
+                    if count > 0 { cw += n.spacing; }
+                    cw += cn.fw;
+                    if cn.fh > ch { ch = cn.fh; }
+                } else {
+                    if cn.x + cn.fw > cw { cw = cn.x + cn.fw; }
+                    if cn.y + cn.fh > ch { ch = cn.y + cn.fh; }
+                }
+                count += 1;
+            }
+            c = cn.next;
+        }
+        if n.w != 0 { n.fw = n.w; } else { n.fw = cw + 2 * n.padding; }
+        if n.h != 0 { n.fh = n.h; } else { n.fh = ch + 2 * n.padding; }
+    }
+
+    // top-down: positions, then the views' frames (Cocoa counts y from the bottom)
+    fn dom_place(i: u64, ax: u64, ay: u64, shown: u64) {
+        reg idx = i;
+        reg n: *Node = dom_nodes + idx * NODE_SIZE;
+        reg vis = shown != 0 && n.visible != 0;
+        n.fx = ax;
+        n.fy = ay;
+        if n.view != 0 {
+            msg1(n.view, "setHidden:", vis == 0);
+            msg_rect(n.view, "setFrame:", n.fx, gui_h - n.fy - n.fh, n.fw, n.fh);
+        }
+        reg k = n.kind;
+        reg c = n.first;
+        let cx: u64 = n.fx + n.padding;
+        let cy: u64 = n.fy + n.padding;
+        while c != 0 {
+            reg cn: *Node = dom_nodes + c * NODE_SIZE;
+            if k == DOM_COLUMN {
+                dom_place(c, cx, cy, vis);
+                if cn.visible != 0 { cy = cy + cn.fh + n.spacing; }
+            } else if k == DOM_ROW {
+                dom_place(c, cx, cy, vis);
+                if cn.visible != 0 { cx = cx + cn.fw + n.spacing; }
+            } else {
+                dom_place(c, cx + cn.x, cy + cn.y, vis);
+            }
+            c = cn.next;
+        }
+    }
+
+    fn dom_layout() {
+        if dom_root != 0 {
+            dom_measure(dom_root);
+            dom_place(dom_root, 0, 0, 1);
+        }
+        dom_dirty = 0;
+    }
+
+    // -------------------------------------------------------------- events
+
+    fn dom_dispatch(i: u64) {
+        reg idx = i;
+        if idx == 0 || idx >= DOM_MAX { return; }
+        reg n: *Node = dom_nodes + idx * NODE_SIZE;
+        if n.used == 0 { return; }
+        reg f = n.on_click;
+        if n.kind == DOM_FIELD { f = n.on_accept; }
+        if f != 0 { f(idx, 0); }
+    }
+
+    // one round: wait up to `ms` for an event, run its handler, refresh the
+    // bindings, re-layout if needed. Returns 0 once the app should stop.
+    fn dom_step(ms: u64) -> u64 {
+        reg wait_ms = ms;
+        if dom_dirty != 0 { dom_layout(); }
+        reg kind, value = gui_wait(wait_ms);
+        if kind == EV_CLOSE { return 0; }
+        if kind == EV_BUTTON {
+            dom_dispatch(value);
+        } else if kind == EV_KEY {
+            if dom_on_key_fn != 0 {
+                reg f = dom_on_key_fn;
+                f(dom_root, value);
+            }
+        } else if dom_on_timer_fn != 0 {
+            reg f = dom_on_timer_fn;
+            f(dom_root, 0);
+        }
+        dom_refresh();
+        if dom_dirty != 0 { dom_layout(); }
+        return dom_quitting == 0;
+    }
+
+    fn dom_run(root: u64) {
+        reg r = root;
+        if r != 0 { dom_root = r; }
+        dom_refresh();
+        dom_layout();
+        while dom_step(dom_interval) != 0 { }
+        gui_close();
+    }
+
+    fn dom_quit() {
+        dom_quitting = 1;
+    }
+}

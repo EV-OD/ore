@@ -1,0 +1,13 @@
+[package]
+name = "orec"
+version = "0.1.0"
+edition = "2021"
+description = "Compiler for Ore, a language one step above assembly (x86-64 + AArch64)"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/EV-OD/ore"
+
+[[bin]]
+name = "orec"
+path = "src/main.rs"
+
+[dependencies]

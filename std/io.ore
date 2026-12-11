@@ -1,0 +1,139 @@
+// std/io.ore — text output, on every target.
+//
+//   bare metal x86   16550 UART through I/O ports
+//   bare metal arm   PL011 UART, memory-mapped
+//   macOS            the write() system call
+//
+// Only `putc` / `puts` differ per platform; the number printers are shared.
+
+#once
+
+import once "os.ore";
+
+#[bare] {
+    #[x86] {
+        // 16550 UART, COM1. x86 talks to it through *I/O ports* (in/out).
+        const COM1 = 0x3F8;
+        const COM1_LSR = 0x3FD;      // line status register
+        const LSR_THR_EMPTY = 0x20;  // bit 5: ready to accept a byte
+
+        fn putc(c: u8) {
+            while inb(COM1_LSR) & LSR_THR_EMPTY == 0 { }
+            outb(COM1, c);
+        }
+    }
+
+    #[arm] {
+        // PL011 UART on the QEMU `virt` board. ARM has no I/O ports: the UART's
+        // registers are memory addresses (MMIO). A struct with explicit `@`
+        // offsets describes the register block, like a datasheet table.
+        struct Pl011 {
+            dr: u32 @ 0x00,   // data register
+            fr: u32 @ 0x18,   // flag register
+        }
+        const UART0: *Pl011 = 0x0900_0000;
+        const FR_TXFF = 0x20;            // bit 5: transmit FIFO full
+
+        fn putc(c: u8) {
+            while UART0.fr & FR_TXFF != 0 { }   // u32[0x0900_0018]
+            UART0.dr = c;                       // u32[0x0900_0000]
+        }
+    }
+
+    // Print a zero-terminated string.
+    fn puts(s: *u8) {
+        reg p: *u8 = s;          // copy out of r0: calling putc() overwrites r0
+        loop {
+            reg c: u8 = [p];     // p is *u8, so this is a 1-byte load
+            if c == 0 { break; }
+            putc(c);
+            p += 1;              // pointer math is in bytes, like in assembly
+        }
+    }
+}
+
+#[macos] {
+    fn putc(c: u8) {
+        let b: [u8; 1];          // on this thread's stack: safe to call from many threads
+        [b] = c;
+        syscall(SYS_WRITE, STDOUT, b, 1);
+    }
+
+    // Print a zero-terminated string with ONE write(): lines from different
+    // threads don't get mixed up.
+    fn puts(s: *u8) {
+        reg p: *u8 = s;
+        reg n = 0;
+        while u8[p + n] != 0 { n += 1; }
+        write_bytes(p, n);
+    }
+}
+
+// Write n raw bytes (no zero terminator needed): one write() on macOS,
+// byte by byte to the UART on bare metal.
+#[bare] {
+    fn write_bytes(p: *u8, n: u64) {
+        reg q: *u8 = p;
+        reg k = n;
+        while k != 0 {
+            putc([q]);
+            q += 1;
+            k -= 1;
+        }
+    }
+}
+#[macos] {
+    // write() may take only part of the bytes (pipes, non-blocking files):
+    // keep going until everything is out
+    fn write_bytes(p: *u8, n: u64) {
+        reg q: *u8 = p;
+        reg left = n;
+        while left != 0 {
+            reg r: i64 = syscall(SYS_WRITE, STDOUT, q, left);
+            if r > 0 {
+                q += r;
+                left -= r;
+            } else if r != -EAGAIN {
+                return;                  // a real error (e.g. a closed pipe)
+            }
+        }
+    }
+}
+
+// Print an unsigned number in decimal.
+fn put_dec(n: u64) {
+    reg v = n;
+    let buf: [u8; 24];           // a stack buffer: every thread gets its own
+    reg p: *u8 = buf + 23;
+    [p] = 0;
+    loop {
+        p -= 1;
+        [p] = (v % 10 + '0') as u8;
+        v = v / 10;
+        if v == 0 { break; }
+    }
+    puts(p);
+}
+
+// Print a signed number in decimal.
+fn put_int(n: i64) {
+    reg v: i64 = n;
+    if v < 0 {
+        putc('-');
+        v = -v;
+    }
+    put_dec(v);
+}
+
+// Print a number as 0x... hex (16 digits).
+fn put_hex(n: u64) {
+    reg v = n;
+    puts("0x");
+    reg shift = 60;
+    loop {
+        reg d = (v >> shift) & 0xF;
+        if d < 10 { putc(d + '0'); } else { putc(d - 10 + 'a'); }
+        if shift == 0 { break; }
+        shift -= 4;
+    }
+}

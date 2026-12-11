@@ -1,0 +1,75 @@
+// exit: 0
+import "std/serial.ore";
+
+fn fib(n: u64) -> u64 {
+    if n < 2 { return n; }
+    reg k = n;                       // keep n: the first call overwrites r0
+    reg a = fib(k - 1);
+    return a + fib(k - 2);
+}
+
+fn is_prime(n: u64) -> u64 {
+    if n < 2 { return 0; }
+    reg m = n;
+    reg d = 2;
+    while d * d <= m {
+        if m % d == 0 { return 0; }
+        d += 1;
+    }
+    return 1;
+}
+
+fn main() -> u64 {
+    puts("fib:");
+    for i in 0..12 {
+        putc(' ');
+        put_dec(fib(i));
+    }
+    putc('\n');
+
+    puts("primes:");
+    for i in 0..40 {
+        if !is_prime(i) { continue; }
+        putc(' ');
+        put_dec(i);
+    }
+    putc('\n');
+
+    // && / || short-circuit
+    reg hits = 0;
+    for i in 0..20 {
+        if i > 3 && i < 8 || i == 15 {
+            hits += 1;
+        }
+    }
+    puts("hits ");
+    put_dec(hits);                   // 4,5,6,7,15 -> 5
+    putc('\n');
+
+    // while + loop + break
+    reg n = 27;
+    reg steps = 0;
+    while n != 1 {
+        if n & 1 == 0 { n = n / 2; } else { n = 3 * n + 1; }
+        steps += 1;
+    }
+    puts("collatz(27) steps ");
+    put_dec(steps);                  // 111
+    putc('\n');
+
+    // else-if chain
+    for i in 0..4 {
+        if i == 0 { puts("zero "); }
+        else if i == 1 { puts("one "); }
+        else if i == 2 { puts("two "); }
+        else { puts("many"); }
+    }
+    putc('\n');
+
+    // comparisons as values
+    reg t = (3 < 5) + (5 < 3) + (7 == 7);
+    puts("bools ");
+    put_dec(t);                      // 2
+    putc('\n');
+    return 0;
+}

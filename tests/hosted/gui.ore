@@ -1,0 +1,65 @@
+// exit: 0
+// std/gui.ore: a real AppKit window (it flashes up briefly), driven from code.
+import "std/gui.ore";
+
+static input: u64;
+static add: u64;
+static box: u64;
+static bar: u64;
+static buf: [u8; 64];
+
+fn show(kind: u64, value: u64) {
+    reg k = kind;
+    reg v = value;
+    match k {
+        EV_NONE => puts("EV_NONE"),
+        EV_BUTTON => { puts("EV_BUTTON "); put_dec(v); }
+        EV_KEY => { puts("EV_KEY "); put_dec(v); }
+        EV_CLOSE => puts("EV_CLOSE"),
+        _ => puts("?"),
+    }
+    putc('\n');
+}
+
+fn main() -> u64 {
+    gui_init();
+    gui_window(300, 160, "Ore GUI test");
+    input = gui_input(10, 10, 190, 24, "hint");
+    add = gui_button(210, 8, 80, 30, "Add", 7);
+    box = gui_checkbox(10, 50, 200, 22, "Check", 8);
+    bar = gui_progress(10, 90, 280, 20);
+    gui_set_progress(bar, 42);
+
+    reg kind, value = gui_poll();          // nothing happened yet
+    show(kind, value);
+
+    gui_click(add);                        // the button's action runs our Ore callback
+    kind, value = gui_poll();
+    show(kind, value);
+
+    gui_click(box);
+    kind, value = gui_poll();
+    show(kind, value);
+    puts("checked ");
+    put_dec(gui_checked(box));
+    gui_click(box);
+    gui_poll();
+    puts(", then ");
+    put_dec(gui_checked(box));
+    putc('\n');
+
+    gui_set_text(input, "h\xc3\xa9llo");    // UTF-8: 6 bytes, 5 characters
+    reg n = gui_get_text(input, buf, 64);
+    puts("text: ");
+    puts(buf);
+    puts(" (");
+    put_dec(n);
+    puts(" bytes)\n");
+
+    if gui_snapshot("target/ore-tests/gui.png") == 1 { puts("snapshot written\n"); }
+
+    gui_close();                           // closing the window is an event too
+    kind, value = gui_poll();
+    show(kind, value);
+    return 0;
+}

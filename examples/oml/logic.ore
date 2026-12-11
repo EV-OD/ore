@@ -1,0 +1,117 @@
+// logic.ore — the task list's behaviour: plain Ore working on the DOM.
+// The markup (app.oml) calls these functions directly.
+
+static summary_buf: [u8; 64];
+
+// a new TaskItem component at the end of `list`
+fn add_named_task(list: u64, title: *u8) -> u64 {
+    reg t: *u8 = title;
+    reg item = new_TaskItem(list);
+    TaskItem_set_title(item, t);
+    return item;
+}
+
+fn add_task() {
+    reg input = dom_find("input");
+    reg title: *u8 = dom_text(input);
+    if [title] == 0 {
+        dom_set_text(dom_find("status"), "Type a task first");
+        return;
+    }
+    add_named_task(dom_find("list"), title);
+    dom_set_text(input, "");
+    dom_set_text(dom_find("status"), "Added");
+}
+
+fn remove_task(item: u64) {
+    dom_remove(item);
+    dom_set_text(dom_find("status"), "Removed");
+}
+
+fn task_toggled(item: u64) {
+    if TaskItem_done(item) != 0 {
+        dom_set_text(dom_find("status"), "Nice work!");
+    } else {
+        dom_set_text(dom_find("status"), "Back on the list");
+    }
+}
+
+// remove every finished task: walk the list's children in the DOM
+fn remove_done() {
+    reg c = dom_first_child(dom_find("list"));
+    reg removed = 0;
+    while c != 0 {
+        reg next = dom_next_sibling(c);     // read before c is gone
+        if TaskItem_done(c) != 0 {
+            dom_remove(c);
+            removed += 1;
+        }
+        c = next;
+    }
+    if removed == 0 {
+        dom_set_text(dom_find("status"), "Nothing done yet");
+    } else {
+        dom_set_text(dom_find("status"), "Cleared");
+    }
+}
+
+// (total, done)
+fn task_counts() -> (u64, u64) {
+    reg total = 0;
+    reg done = 0;
+    reg c = dom_first_child(dom_find("list"));
+    while c != 0 {
+        total += 1;
+        if TaskItem_done(c) != 0 { done += 1; }
+        c = dom_next_sibling(c);
+    }
+    return total, done;
+}
+
+fn percent_done() -> u64 {
+    reg total, done = task_counts();
+    if total == 0 { return 0; }
+    return done * 100 / total;
+}
+
+// "2 of 5 done"
+fn summary_text() -> *u8 {
+    reg total, done = task_counts();
+    reg p: *u8 = summary_buf;
+    p = put_num(p, done);
+    p = put_str(p, " of ");
+    p = put_num(p, total);
+    p = put_str(p, " done");
+    [p] = 0;
+    return summary_buf;
+}
+
+fn put_str(dst: *u8, s: *u8) -> *u8 {
+    reg d: *u8 = dst;
+    reg q: *u8 = s;
+    while [q] != 0 {
+        [d] = [q];
+        d += 1;
+        q += 1;
+    }
+    return d;
+}
+
+fn put_num(dst: *u8, n: u64) -> *u8 {
+    reg d: *u8 = dst;
+    reg v = n;
+    let digits: [u8; 24];
+    reg k = 0;
+    loop {
+        [digits + k] = (v % 10 + '0') as u8;
+        k += 1;
+        v = v / 10;
+        if v == 0 { break; }
+    }
+    while k != 0 {
+        k -= 1;
+        [d] = [digits + k];
+        d += 1;
+    }
+    return d;
+}

@@ -1,0 +1,89 @@
+// exit: 0
+import "std/serial.ore";
+
+struct Point { x: i32, y: i32 }
+struct Rect { min: Point, max: Point, color: u8 }
+struct Node { value: u64, next: *Node, name: [u8; 8] }
+
+static origin: Point;
+static nodes: [Node; 3];
+
+fn area(r: *Rect) -> i64 {
+    reg w: i64 = r.max.x - r.min.x;   // i32[r + 8] - i32[r + 0]
+    reg h: i64 = r.max.y - r.min.y;
+    return w * h;
+}
+
+fn main() -> u64 {
+    // layout: natural alignment, like C
+    puts("sizeof Point ");
+    put_dec(sizeof(Point));            // 8
+    puts(", Rect ");
+    put_dec(sizeof(Rect));             // 17 rounded up to 4-byte alignment: 20
+    puts(", Node ");
+    put_dec(sizeof(Node));             // 24
+    puts(", Rect.color at ");
+    put_dec(Rect.color);               // a struct name + field = byte offset: 16
+    putc('\n');
+
+    // a static struct
+    origin.x = 3;
+    origin.y = -4;
+    puts("origin ");
+    put_int(origin.x);
+    putc(',');
+    put_int(origin.y);
+    putc('\n');
+
+    // a struct on the stack, passed by pointer
+    let r: Rect;
+    r.min.x = 1;
+    r.min.y = 2;
+    r.max.x = 11;
+    r.max.y = 7;
+    r.color = 200;
+    puts("area ");
+    put_int(area(&r));                 // 10 * 5
+    puts(" color ");
+    put_dec(r.color);
+    putc('\n');
+
+    // a linked list living in a static array of structs
+    for i in 0..3 {
+        reg n: *Node = nodes + i * sizeof(Node);
+        n.value = (i + 1) * 100;
+        if i < 2 { n.next = n + sizeof(Node); } else { n.next = 0; }
+        [n.name] = 'A' + i;            // array field -> its address (*u8)
+        [n.name + 1] = 0;
+    }
+    {
+        reg p: *Node = nodes;
+        reg total = 0;
+        while p != 0 {
+            total += p.value;
+            puts(p.name);
+            putc(' ');
+            p = p.next;
+        }
+        puts("total ");
+        put_dec(total);                // 600
+        putc('\n');
+    }
+
+    // a local array
+    let buf: [u8; 16];
+    for i in 0..4 {
+        [buf + i] = 'w' + i;
+    }
+    [buf + 4] = 0;
+    puts(buf);
+    putc('\n');
+
+    // the address of a field
+    reg py: *i32 = &origin.y;
+    [py] = 42;
+    puts("origin.y via pointer ");
+    put_int(origin.y);
+    putc('\n');
+    return 0;
+}

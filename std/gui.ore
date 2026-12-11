@@ -1,0 +1,443 @@
+// std/gui.ore — native macOS windows and controls (AppKit), from Ore.
+//
+// No C or Objective-C glue: Ore talks to the Objective-C runtime directly.
+//   objc_getClass("NSButton")           -> a class
+//   sel_registerName("setTitle:")       -> a selector (a method name)
+//   objc_msgSend(obj, sel, args...)     -> [obj setTitle: args]
+// On arm64 objc_msgSend takes integer/pointer arguments in x0..x7 — the
+// same registers Ore uses — and floating-point ones in d0..d7. Ore has no
+// floats, so the few Cocoa methods that want doubles (sizes, positions,
+// progress values) get them from inline asm: `scvtf d0, x19` converts an
+// integer register to a double right before the call.
+//
+// A window, with coordinates from the top-left (Cocoa counts from the
+// bottom-left; the library converts):
+//
+//   gui_init()                                   once, at startup
+//   gui_window(w, h, title)                      open the (single) window
+//   gui_label(x, y, w, h, text)       -> view    static text
+//   gui_heading(x, y, w, h, text)     -> view    large bold text
+//   gui_button(x, y, w, h, title, id) -> view    click => event (EV_BUTTON, id)
+//   gui_checkbox(x, y, w, h, title, id) -> view  toggle => (EV_BUTTON, id)
+//   gui_progress(x, y, w, h)          -> view    a progress bar, 0..100
+//   gui_input(x, y, w, h, hint)       -> view    an editable text field
+//
+//   gui_set_text(view, s)  gui_set_num(view, n)  gui_set_progress(view, v)
+//   gui_checked(view) -> 0/1     gui_get_text(view, buf, max) -> length
+//   gui_click(view)              press a button from code
+//
+//   reg kind, value = gui_poll();        // never waits
+//   reg kind, value = gui_wait(ms);      // waits up to ms for an event
+//     kind EV_NONE    nothing happened
+//          EV_BUTTON  value = the id given to gui_button / gui_checkbox
+//          EV_KEY     value = a key (KEY_UP.. from std/ui.ore, or a character)
+//          EV_CLOSE   the window was closed
+//
+//   gui_snapshot("shot.png")     save the window's pixels as a PNG (1 = ok)
+//
+// macOS only (`--target arm-macos`). On bare metal use std/ui.ore.
+
+#once
+
+import once "io.ore";
+import once "ui.ore";            // KEY_* codes, shared with the text UI
+
+#[macos] {
+    link "-lobjc";
+    link "-framework", "AppKit";
+
+    extern fn objc_getClass(name: *u8) -> u64;
+    extern fn sel_registerName(name: *u8) -> u64;
+    extern fn objc_msgSend(obj: u64, sel: u64, a: u64, b: u64, c: u64, d: u64) -> u64;
+    extern fn objc_allocateClassPair(superclass: u64, name: *u8, extra: u64) -> u64;
+    extern fn class_addMethod(cls: u64, sel: u64, imp: u64, types: *u8) -> u64;
+    extern fn objc_registerClassPair(cls: u64);
+
+    const EV_NONE = 0;
+    const EV_BUTTON = 1;
+    const EV_KEY = 2;
+    const EV_CLOSE = 3;
+
+    // ------------------------------------------------ messaging helpers
+
+    // [obj name]            (any return value comes back in x0)
+    fn msg(obj: u64, name: *u8) -> u64 {
+        reg o = obj;
+        reg s = sel_registerName(name);
+        return objc_msgSend(o, s, 0, 0, 0, 0);
+    }
+
+    // [obj name: a]
+    fn msg1(obj: u64, name: *u8, a: u64) -> u64 {
+        reg o = obj;
+        reg x = a;
+        reg s = sel_registerName(name);
+        return objc_msgSend(o, s, x, 0, 0, 0);
+    }
+
+    // [obj name: a b: b]
+    fn msg2(obj: u64, name: *u8, a: u64, b: u64) -> u64 {
+        reg o = obj;
+        reg x = a;
+        reg y = b;
+        reg s = sel_registerName(name);
+        return objc_msgSend(o, s, x, y, 0, 0);
+    }
+
+    // [obj name: a b: b c: c d: d]
+    fn msg4(obj: u64, name: *u8, a: u64, b: u64, c: u64, d: u64) -> u64 {
+        reg o = obj;
+        let args: [u64; 4];
+        u64[args] = a;
+        u64[args + 8] = b;
+        u64[args + 16] = c;
+        u64[args + 24] = d;
+        reg s = sel_registerName(name);
+        return objc_msgSend(o, s, u64[args], u64[args + 8], u64[args + 16], u64[args + 24]);
+    }
+
+    // extra integer arguments for msg_rect (after the rect: x2, x3, x4)
+    static rect_a: u64;
+    static rect_b: u64;
+    static rect_c: u64;
+
+    // [obj name: NSMakeRect(x, y, w, h) ...]: an NSRect travels as four
+    // doubles in d0..d3 (an "HFA" in the arm64 calling convention)
+    fn msg_rect(obj: u64, name: *u8, x: u64, y: u64, w: u64, h: u64) -> u64 {
+        reg o = obj;
+        reg px = x;
+        reg py = y;
+        reg pw = w;
+        reg ph = h;
+        reg s = sel_registerName(name);
+        asm {
+            "scvtf d0, {px}"
+            "scvtf d1, {py}"
+            "scvtf d2, {pw}"
+            "scvtf d3, {ph}"
+        }
+        let r: u64 = objc_msgSend(o, s, rect_a, rect_b, rect_c, 0);   // nothing touches d0-d3 in between
+        rect_a = 0;
+        rect_b = 0;
+        rect_c = 0;
+        return r;
+    }
+
+    // [obj name: (double)v]
+    fn msg_double(obj: u64, name: *u8, v: u64) -> u64 {
+        reg o = obj;
+        reg val = v;
+        reg s = sel_registerName(name);
+        asm { "scvtf d0, {val}" }
+        return objc_msgSend(o, s, 0, 0, 0, 0);
+    }
+
+    fn nsstring(s: *u8) -> u64 {
+        reg str = s;
+        return msg1(objc_getClass("NSString"), "stringWithUTF8String:", str);
+    }
+
+    // ------------------------------------------------------- app state
+
+    static gui_app: u64;
+    static gui_win: u64;
+    static gui_content: u64;
+    static gui_h: u64;               // window height: Cocoa y = gui_h - y - h
+    static gui_w: u64;
+    static gui_target: u64;          // receives every button's action
+    static gui_mode: u64;            // run-loop mode string
+    static gui_closed: u64;
+
+    // event queue (filled by button callbacks and key presses)
+    static evq_kind: [u64; 64];
+    static evq_val: [u64; 64];
+    static evq_head: u64;
+    static evq_tail: u64;
+
+    fn gui_push(kind: u64, value: u64) {
+        reg slot = evq_tail % 64;
+        u64[evq_kind + slot * 8] = kind;
+        u64[evq_val + slot * 8] = value;
+        evq_tail += 1;
+    }
+
+    // The action method of our tiny Objective-C class. AppKit calls it as
+    // (self, _cmd, sender) — x0, x1, x2 — when any button is clicked.
+    fn gui_on_click(self_: u64, cmd: u64, sender: u64) {
+        reg s = sender;
+        gui_push(EV_BUTTON, msg(s, "tag"));
+    }
+
+    fn gui_init() {
+        msg(msg(objc_getClass("NSAutoreleasePool"), "alloc"), "init");
+        gui_app = msg(objc_getClass("NSApplication"), "sharedApplication");
+        msg1(gui_app, "setActivationPolicy:", 0);           // a regular app (Dock icon)
+        gui_mode = nsstring("kCFRunLoopDefaultMode");
+
+        // class OreGuiTarget : NSObject  with  - (void)clicked:(id)sender
+        reg cls = objc_allocateClassPair(objc_getClass("NSObject"), "OreGuiTarget", 0);
+        class_addMethod(cls, sel_registerName("clicked:"), gui_on_click, "v@:@");
+        objc_registerClassPair(cls);
+        gui_target = msg(msg(cls, "alloc"), "init");
+
+        msg(gui_app, "finishLaunching");
+    }
+
+    fn gui_window(w: u64, h: u64, title: *u8) {
+        reg width = w;
+        reg height = h;
+        reg t: *u8 = title;
+        gui_w = width;
+        gui_h = height;
+        // initWithContentRect:styleMask:backing:defer:
+        rect_a = 15;                     // titled | closable | miniaturizable | resizable
+        rect_b = 2;                      // NSBackingStoreBuffered
+        rect_c = 0;                      // defer: NO
+        gui_win = msg_rect(msg(objc_getClass("NSWindow"), "alloc"),
+                           "initWithContentRect:styleMask:backing:defer:", 200, 200, width, height);
+        msg1(gui_win, "setTitle:", nsstring(t));
+        msg1(gui_win, "setReleasedWhenClosed:", 0);
+        gui_content = msg(gui_win, "contentView");
+        msg(gui_win, "center");
+        msg1(gui_win, "makeKeyAndOrderFront:", 0);
+        msg1(gui_app, "activateIgnoringOtherApps:", 1);
+    }
+
+    // a new view of class `cls_name`, placed at (x, y) from the top-left
+    fn gui_view(cls_name: *u8, x: u64, y: u64, w: u64, h: u64) -> u64 {
+        reg name: *u8 = cls_name;
+        reg px = x;
+        reg py = gui_h - y - h;          // flip: Cocoa's origin is bottom-left
+        reg pw = w;
+        reg ph = h;
+        reg v = msg_rect(msg(objc_getClass(name), "alloc"), "initWithFrame:", px, py, pw, ph);
+        msg1(gui_content, "addSubview:", v);
+        return v;
+    }
+
+    // ------------------------------------------------------------ widgets
+
+    fn gui_label(x: u64, y: u64, w: u64, h: u64, text: *u8) -> u64 {
+        reg t: *u8 = text;
+        reg v = gui_view("NSTextField", x, y, w, h);
+        msg1(v, "setStringValue:", nsstring(t));
+        msg1(v, "setEditable:", 0);
+        msg1(v, "setSelectable:", 0);
+        msg1(v, "setBezeled:", 0);
+        msg1(v, "setDrawsBackground:", 0);
+        return v;
+    }
+
+    fn gui_heading(x: u64, y: u64, w: u64, h: u64, text: *u8) -> u64 {
+        reg v = gui_label(x, y, w, h, text);
+        msg1(v, "setFont:", msg_double(objc_getClass("NSFont"), "boldSystemFontOfSize:", 20));
+        return v;
+    }
+
+    fn gui_button(x: u64, y: u64, w: u64, h: u64, title: *u8, id: u64) -> u64 {
+        reg t: *u8 = title;
+        reg tag = id;
+        reg v = gui_view("NSButton", x, y, w, h);
+        msg1(v, "setTitle:", nsstring(t));
+        msg1(v, "setBezelStyle:", 1);    // NSBezelStyleRounded: a normal push button
+        msg1(v, "setTag:", tag);
+        msg1(v, "setTarget:", gui_target);
+        msg1(v, "setAction:", sel_registerName("clicked:"));
+        return v;
+    }
+
+    fn gui_checkbox(x: u64, y: u64, w: u64, h: u64, title: *u8, id: u64) -> u64 {
+        reg v = gui_button(x, y, w, h, title, id);
+        msg1(v, "setButtonType:", 3);    // NSButtonTypeSwitch: a checkbox
+        return v;
+    }
+
+    fn gui_progress(x: u64, y: u64, w: u64, h: u64) -> u64 {
+        reg v = gui_view("NSProgressIndicator", x, y, w, h);
+        msg1(v, "setIndeterminate:", 0);
+        msg_double(v, "setMinValue:", 0);
+        msg_double(v, "setMaxValue:", 100);
+        return v;
+    }
+
+    fn gui_input(x: u64, y: u64, w: u64, h: u64, hint: *u8) -> u64 {
+        reg t: *u8 = hint;
+        reg v = gui_view("NSTextField", x, y, w, h);
+        msg1(v, "setPlaceholderString:", nsstring(t));
+        return v;
+    }
+
+    fn gui_set_text(view: u64, s: *u8) {
+        reg v = view;
+        reg str: *u8 = s;
+        msg1(v, "setStringValue:", nsstring(str));
+    }
+
+    fn gui_set_num(view: u64, n: u64) {
+        reg v = view;
+        reg x = n;
+        let digits: [u8; 24];
+        reg p: *u8 = digits + 23;
+        [p] = 0;
+        loop {
+            p -= 1;
+            [p] = (x % 10 + '0') as u8;
+            x = x / 10;
+            if x == 0 { break; }
+        }
+        gui_set_text(v, p);
+    }
+
+    fn gui_set_progress(view: u64, value: u64) {
+        msg_double(view, "setDoubleValue:", value);
+    }
+
+    fn gui_checked(view: u64) -> u64 {
+        return msg(view, "state") == 1;  // NSControlStateValueOn
+    }
+
+    // copy the field's text into buf (zero-terminated); returns the length
+    fn gui_get_text(view: u64, buf: *u8, max: u64) -> u64 {
+        reg out: *u8 = buf;
+        reg limit = max;
+        reg src: *u8 = msg(msg(view, "stringValue"), "UTF8String");
+        reg n = 0;
+        while n + 1 < limit {
+            reg c: u8 = u8[src + n];
+            if c == 0 { break; }
+            [out + n] = c;
+            n += 1;
+        }
+        [out + n] = 0;
+        return n;
+    }
+
+    // a control's natural size ([view fittingSize]: an NSSize in d0, d1)
+    fn gui_fitting(view: u64) -> (u64, u64) {
+        reg v = view;
+        reg w = 0;
+        reg h = 0;
+        msg(v, "fittingSize");
+        asm {
+            "fcvtzs {w}, d0"
+            "fcvtzs {h}, d1"
+        }
+        return w, h;
+    }
+
+    fn gui_click(view: u64) {
+        msg1(view, "performClick:", 0);
+    }
+
+    // --------------------------------------------------------------- events
+
+    // Hand AppKit everything that is waiting (or wait up to `ms` for the first
+    // event), turning key presses into EV_KEY.
+    fn gui_pump(ms: u64) {
+        reg wait_ms = ms;
+        reg first = 1;
+        loop {
+            reg until = 0;
+            if first == 1 && wait_ms > 0 {
+                // [NSDate dateWithTimeIntervalSinceNow: ms / 1000.0]
+                reg s = sel_registerName("dateWithTimeIntervalSinceNow:");
+                reg date_cls = objc_getClass("NSDate");
+                asm {
+                    "scvtf d0, {wait_ms}"
+                    "mov x16, #1000"
+                    "scvtf d1, x16"
+                    "fdiv d0, d0, d1"
+                }
+                until = objc_msgSend(date_cls, s, 0, 0, 0, 0);
+            } else {
+                until = msg(objc_getClass("NSDate"), "distantPast");    // don't wait
+            }
+            first = 0;
+            reg ev = msg4(gui_app, "nextEventMatchingMask:untilDate:inMode:dequeue:",
+                          0xFFFFFFFFFFFFFFFF, until, gui_mode, 1);
+            if ev == 0 { break; }
+            if msg(ev, "type") == 10 && gui_key_event(ev) != 0 {
+                continue;                // ours: don't let AppKit beep at it
+            }
+            msg1(gui_app, "sendEvent:", ev);
+        }
+        if gui_win != 0 && gui_closed == 0 && msg(gui_win, "isVisible") as u8 == 0 {
+            gui_closed = 1;
+            gui_push(EV_CLOSE, 0);
+        }
+    }
+
+    // A key press: if a text field is being edited it gets the key (return 0);
+    // otherwise it becomes an EV_KEY event (return 1).
+    fn gui_key_event(ev: u64) -> u64 {
+        reg e = ev;
+        reg responder = msg(gui_win, "firstResponder");
+        if msg1(responder, "isKindOfClass:", objc_getClass("NSTextView")) as u8 != 0 {
+            return 0;
+        }
+        reg code = msg(e, "keyCode") & 0xFFFF;
+        match code {
+            123 => gui_push(EV_KEY, KEY_LEFT),
+            124 => gui_push(EV_KEY, KEY_RIGHT),
+            125 => gui_push(EV_KEY, KEY_DOWN),
+            126 => gui_push(EV_KEY, KEY_UP),
+            36 => gui_push(EV_KEY, KEY_ENTER),
+            53 => gui_push(EV_KEY, KEY_ESC),
+            51 => gui_push(EV_KEY, KEY_BACKSPACE),
+            _ => {
+                reg chars: *u8 = msg(msg(e, "characters"), "UTF8String");
+                if chars != 0 && [chars] != 0 { gui_push(EV_KEY, [chars]); }
+            }
+        }
+        return 1;
+    }
+
+    fn gui_pop() -> (u64, u64) {
+        if evq_head == evq_tail { return EV_NONE, 0; }
+        reg slot = evq_head % 64;
+        evq_head += 1;
+        return u64[evq_kind + slot * 8], u64[evq_val + slot * 8];
+    }
+
+    fn gui_poll() -> (u64, u64) {
+        if evq_head == evq_tail { gui_pump(0); }
+        reg kind, value = gui_pop();
+        return kind, value;
+    }
+
+    fn gui_wait(ms: u64) -> (u64, u64) {
+        reg wait_ms = ms;
+        if evq_head == evq_tail { gui_pump(wait_ms); }
+        reg kind, value = gui_pop();
+        return kind, value;
+    }
+
+    fn gui_close() {
+        if gui_win != 0 { msg(gui_win, "close"); }
+        gui_pump(0);
+    }
+
+    // ------------------------------------------------------------ snapshot
+
+    // Render the whole window (title bar, background, controls) into a
+    // bitmap and write it as a PNG. Uses the window's frame view: the
+    // content view alone has a transparent background.
+    fn gui_snapshot(path: *u8) -> u64 {
+        reg p: *u8 = path;
+        reg view = msg(gui_content, "superview");
+        reg fw = 0;
+        reg fh = 0;
+        msg(view, "bounds");             // NSRect comes back in d0..d3
+        asm {
+            "fcvtzs {fw}, d2"
+            "fcvtzs {fh}, d3"
+        }
+        msg(view, "display");
+        reg rep = msg_rect(view, "bitmapImageRepForCachingDisplayInRect:", 0, 0, fw, fh);
+        rect_a = rep;
+        msg_rect(view, "cacheDisplayInRect:toBitmapImageRep:", 0, 0, fw, fh);
+        let data: u64 = msg2(rep, "representationUsingType:properties:", 4,     // PNG
+                             msg(objc_getClass("NSDictionary"), "dictionary"));
+        return msg2(data, "writeToFile:atomically:", nsstring(p), 1) as u8;   // BOOL
+    }
+}

@@ -1,0 +1,77 @@
+// exit: 0
+// OML end to end: build examples/oml/app.oml, then drive it like a user
+// would (type, click) and inspect and change the DOM from Ore.
+import "../../examples/oml/app.oml";
+
+fn report(label: *u8) {
+    reg l: *u8 = label;
+    puts(l);
+    puts(": ");
+    puts(dom_text(dom_find("summary")));
+    puts(", progress ");
+    put_dec(dom_value(dom_find_in(dom_root, "list") * 0 + progress_bar()));
+    puts("%, list has ");
+    put_dec(dom_child_count(dom_find("list")));
+    puts(", status \"");
+    puts(dom_text(dom_find("status")));
+    puts("\"\n");
+}
+
+// the progress bar has no id: it is the 5th child of the main column
+fn progress_bar() -> u64 {
+    reg c = dom_first_child(dom_first_child(dom_root));
+    repeat 4 { c = dom_next_sibling(c); }
+    return c;
+}
+
+fn click(id: *u8) {
+    gui_click(dom_view(dom_find(id)));
+    dom_step(0);                     // run the handler, refresh bindings, re-layout
+}
+
+fn main() -> u64 {
+    reg root = new_app(0);
+    dom_root = root;
+    dom_refresh();
+    dom_layout();
+    report("start");
+
+    // type a task and press Add
+    dom_set_text(dom_find("input"), "Write the tests");
+    click("addButton");
+    report("added");
+
+    // tick the first task's checkbox (a node inside a component instance)
+    reg first = dom_first_child(dom_find("list"));
+    gui_click(dom_view(dom_find_in(first, "box")));
+    dom_step(0);
+    report("ticked");
+    puts("first task: ");
+    puts(TaskItem_title(first));
+    puts(", done ");
+    put_dec(TaskItem_done(first));
+    putc('\n');
+
+    // Add with an empty field is refused
+    click("addButton");
+    report("empty add");
+    gui_snapshot("target/ore-tests/oml-before.png");
+
+    // DOM manipulation straight from Ore: a new component, a property, a removal
+    reg extra = new_TaskItem(dom_find("list"));
+    TaskItem_set_title(extra, "Created from Ore");
+    TaskItem_set_done(extra, 1);
+    dom_step(0);
+    report("from Ore");
+
+    click("clearButton");
+    report("cleared");
+    gui_snapshot("target/ore-tests/oml-after.png");
+    puts("layout: list at y ");
+    put_dec(u64[dom_nodes + dom_find("list") * NODE_SIZE + Node.fy]);
+    puts(", ");
+    put_dec(dom_child_count(dom_find("list")));
+    puts(" rows\n");
+    gui_close();
+    return 0;
+}

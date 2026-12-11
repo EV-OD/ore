@@ -1,0 +1,40 @@
+// examples/threads.ore — why atomics exist. Runs natively on this Mac:
+//
+//   orec run examples/threads.ore --target arm-macos
+
+import "std/io.ore";
+import "std/thread.ore";
+
+const ITERS = 1000000;
+
+static racy: u64 = 0;
+static safe: u64 = 0;
+static handles: [u64; 8];
+
+fn worker(arg: u64) -> u64 {
+    repeat ITERS {
+        racy += 1;                 // ldr / add / str: two cores can read the same old value
+        atomic_add(&safe, 1);      // ldaxr / add / stlxr: retried if another core interfered
+    }
+    return 0;
+}
+
+fn main() -> u64 {
+    reg n = cpu_count();
+    if n > 8 { n = 8; }
+    puts("threads: ");
+    put_dec(n);
+    putc('\n');
+
+    for i in 0..n { u64[handles + i * 8] = spawn(worker, i); }
+    for i in 0..n { join(u64[handles + i * 8]); }
+
+    puts("expected   ");
+    put_dec(n * ITERS);
+    puts("\natomic     ");
+    put_dec(safe);
+    puts("\nnon-atomic ");
+    put_dec(racy);
+    puts("   <- lost updates: two cores overwrote each other\n");
+    return 0;
+}

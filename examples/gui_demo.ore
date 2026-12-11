@@ -1,0 +1,93 @@
+// examples/gui_demo.ore — a native macOS window, written in Ore.
+//
+//   orec run examples/gui_demo.ore --target arm-macos
+//
+// Type a task and press "Add" (or Return), tick "Animate" to run the
+// progress bar, use the up/down arrow keys to move it by hand, and close
+// the window or press "Quit" to exit.
+
+import "std/gui.ore";
+
+const ID_ADD = 1;
+const ID_ANIMATE = 2;
+const ID_QUIT = 3;
+
+static count_label: u64;
+static last_label: u64;
+static status_label: u64;
+static task_input: u64;
+static animate_box: u64;
+static bar: u64;
+
+static tasks_done: u64;
+static progress: u64;
+static text: [u8; 128];
+
+fn add_task() {
+    if gui_get_text(task_input, text, 128) == 0 {
+        gui_set_text(status_label, "type something first");
+        return;
+    }
+    tasks_done += 1;
+    gui_set_num(count_label, tasks_done);
+    gui_set_text(last_label, text);
+    gui_set_text(task_input, "");
+    gui_set_text(status_label, "added");
+}
+
+fn main() -> u64 {
+    gui_init();
+    gui_window(440, 300, "Ore GUI demo");
+
+    gui_heading(20, 16, 400, 30, "Native macOS, from Ore");
+    gui_label(20, 56, 400, 20, "No C, no Objective-C: objc_msgSend straight from Ore.");
+
+    task_input = gui_input(20, 90, 290, 24, "type a task...");
+    gui_button(320, 88, 100, 30, "Add", ID_ADD);
+
+    gui_label(20, 128, 90, 20, "Tasks done:");
+    count_label = gui_label(110, 128, 60, 20, "0");
+    gui_label(180, 128, 50, 20, "Last:");
+    last_label = gui_label(225, 128, 195, 20, "-");
+
+    animate_box = gui_checkbox(20, 160, 200, 22, "Animate the bar", ID_ANIMATE);
+    bar = gui_progress(20, 192, 400, 20);
+    gui_set_progress(bar, progress);
+
+    status_label = gui_label(20, 256, 280, 20, "ready  (arrow keys move the bar)");
+    gui_button(320, 250, 100, 30, "Quit", ID_QUIT);
+
+    loop {
+        reg kind, value = gui_wait(30);           // up to 30 ms per frame
+        if kind == EV_CLOSE { break; }
+        if kind == EV_BUTTON {
+            match value {
+                ID_ADD => add_task(),
+                ID_QUIT => break,
+                ID_ANIMATE => {
+                    if gui_checked(animate_box) != 0 {
+                        gui_set_text(status_label, "animating");
+                    } else {
+                        gui_set_text(status_label, "paused");
+                    }
+                }
+                _ => { }
+            }
+        }
+        if kind == EV_KEY {
+            if value == KEY_UP && progress <= 90 { progress += 10; }
+            if value == KEY_DOWN && progress >= 10 { progress -= 10; }
+            if value == KEY_ENTER { add_task(); }
+            if value == 'q' { break; }
+            gui_set_progress(bar, progress);
+        }
+        if gui_checked(animate_box) != 0 {
+            progress += 1;
+            if progress > 100 { progress = 0; }
+            gui_set_progress(bar, progress);
+        }
+    }
+    gui_close();
+    puts("bye from the Ore GUI demo\n");
+    return 0;
+}

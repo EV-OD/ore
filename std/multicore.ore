@@ -1,0 +1,158 @@
+// std/multicore.ore — bring up the other CPU cores, on bare metal.
+//
+//   core_id()              which core am I? (0 .. cores-1)
+//   cores_start(entry)     wake every secondary core running entry(core)
+//
+// The secondary cores call entry with their core number as the argument and
+// never come back — write it as `fn ap_main(core: u64)` that loops forever.
+//
+// How the wakeup works:
+//
+//   arm   QEMU's `virt` board holds the secondary cores powered off. Core 0
+//         writes the entry function to __ore_ap_entry (a word in the boot
+//         stub), issues a barrier, and turns each core on with the firmware
+//         call PSCI CPU_ON (`hvc #0`, function 0xC4000003), pointing it at
+//         __ore_psci_entry in runtime/aarch64/boot.s. That stub gives the
+//         core its own 64 KiB stack, installs the vector table and calls the
+//         entry. (The boot stub also keeps a `wfe` mailbox park loop on
+//         __ore_ap_go for boards that start every core at reset; QEMU's
+//         virt board doesn't use it.)
+//
+//   x86   Only core 0 is ever woken by the firmware. cores_start() copies
+//         the 16-bit trampoline in runtime/x86_64/boot.s (section
+//         .aptramp) down to physical 0x8000, fills in a small mailbox there
+//         (cr3, entry, stacks), and broadcasts INIT + STARTUP IPIs through
+//         the local APIC. Every AP wakes in real mode at 0x8000, climbs
+//         16-bit -> 32-bit -> 64-bit using core 0's page tables (the low
+//         4 GiB is identity-mapped), picks a stack by its LAPIC id, loads
+//         the same IDT as core 0 (if the program has `vectors`) and calls
+//         the entry. The trampoline's GDT uses the same selectors as core
+//         0's (0x08 = 64-bit code, 0x10 = data), so interrupt gates and
+//         saved CS values mean the same thing on every core.
+//
+// Bare metal only. On macOS the kernel owns the cores: use std/thread.ore.
+//
+// Limits: 4 cores (-smp 4): stack space for core ids 1..3 only.
+
+#once
+
+import once "os.ore";
+
+#[bare] {
+    // symbols the boot stubs define (no storage of their own)
+    #[x86] {
+        extern static __ore_ap_trampoline: [u8; 1];      // the .aptramp section
+        extern static __ore_ap_trampoline_end: [u8; 1];
+    }
+    #[arm] {
+        extern static __ore_ap_go: u64;                  // 0 = wait, 1 = go
+        extern static __ore_ap_entry: u64;               // fn to run on every AP
+        extern static __ore_psci_entry: [u8; 1];         // boot stub's CPU_ON target
+    }
+
+    #[x86] {
+        // The local APIC: every core has its own, always at the default
+        // address on QEMU (this library assumes the default layout).
+        const LAPIC_ID = 0xFEE00020;         // >> 24 = our APIC id
+        const LAPIC_EOI = 0xFEE000B0;
+        const LAPIC_SPR = 0xFEE000F0;        // spurious-interrupt vector
+        const LAPIC_ICR_LO = 0xFEE00300;     // interrupt command register:
+        const LAPIC_ICR_HI = 0xFEE00310;     //   writing the low half sends
+        const LAPIC_TIMER_LVT = 0xFEE00320;
+        const LAPIC_TIMER_ICR = 0xFEE00380;  //   initial count (timer)
+        const LAPIC_TIMER_DIV = 0xFEE003E0;
+
+        fn core_id() -> u64 {
+            reg id = u32[LAPIC_ID] >> 24;
+            return id;
+        }
+
+        // one 64 KiB stack per core, from a static array (APIC id picks the slot)
+        static ap_stacks: [u8; 262144];
+
+        fn lapic_enable() {
+            u32[LAPIC_SPR] = u32[LAPIC_SPR] | 0x1FF;   // enable + spurious vector 0xFF
+        }
+
+        fn cores_start(entry: u64) {
+            reg e = entry;                 // survives the calls below
+            lapic_enable();
+
+            // copy the trampoline page to physical 0x8000 (the SIPI vector
+            // 8 start address). the low 4 GiB is identity-mapped, so these
+            // virtual addresses are also the physical addresses.
+            reg src: *u8 = __ore_ap_trampoline;
+            reg end: *u8 = __ore_ap_trampoline_end;
+            reg dst: *u8 = 0x8000;
+            while src < end {
+                u64[dst] = u64[src];
+                src += 8;
+                dst += 8;
+            }
+
+            // fill the trampoline's mailbox (fixed offsets inside the page)
+            reg cr3v = 0;
+            asm { "mov {cr3v}, cr3" }          // share core 0's page tables
+            u64[0x8300] = cr3v;
+            u64[0x8308] = e;                   // ap_main
+            // stacks + 64 KiB: core i (APIC id i) gets slot i, so id 0
+            // (unused: core 0 is us) skips the first block
+            u64[0x8310] = ap_stacks + 65536;
+
+            // broadcast INIT to every other core: resets them to the
+            // real-mode "wait for STARTUP" state
+            u32[LAPIC_ICR_HI] = 0;             // destination shorthand: all excluding self
+            u32[LAPIC_ICR_LO] = 0x000C4500;
+            spin_delay();
+            // STARTUP IPI, vector 8 -> they run at physical 0x8000.
+            // sent several times: the AP may still be processing the INIT
+            // when the first SIPI lands (QEMU drops a SIPI for an AP that
+            // hasn't processed its INIT yet)
+            u32[LAPIC_ICR_LO] = 0x000C4608;
+            spin_delay();
+            u32[LAPIC_ICR_LO] = 0x000C4608;
+            spin_delay();
+            u32[LAPIC_ICR_LO] = 0x000C4608;
+            spin_delay();
+            u32[LAPIC_ICR_LO] = 0x000C4608;
+            spin_delay();
+        }
+
+        // a busy wait, roughly a few ms under QEMU (real INIT-SIPI needs ~10ms)
+        fn spin_delay() {
+            reg n = 2_000_000;
+            while n != 0 {
+                pause();
+                n -= 1;
+            }
+        }
+    }
+
+    #[arm] {
+        fn core_id() -> u64 {
+            reg id = mrs("mpidr_el1") & 0xFF;  // affinity 0 = core number
+            return id;
+        }
+
+        // How many cores `-smp 4` gives us. PSCI CPU_ON brings up each one:
+        // QEMU's virt board holds the secondaries in reset (their reset PC
+        // just sits at the kernel entry, parked) until core 0 turns them on.
+        const CORES = 4;
+
+        fn cores_start(entry: u64) {
+            reg e = entry;                 // survives the smc calls
+            __ore_ap_entry = e;
+            barrier();                     // entry valid before we release anyone
+            reg i = 1;
+            while i < CORES {
+                reg target = i;
+                @x1 = target;              // target MPIDR (affinity 0 = core)
+                @x2 = __ore_psci_entry;    // where the core starts
+                @x3 = target;              // context id -> x0 = core number
+                @x0 = 0xC4000003;          // PSCI 0.2+ CPU_ON
+                asm { "hvc #0" }
+                i += 1;
+            }
+        }
+    }
+}

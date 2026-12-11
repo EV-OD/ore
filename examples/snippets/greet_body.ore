@@ -1,0 +1,6 @@
+// A *statement* snippet: no fn around it. It only makes sense pasted
+// inside a function body — which is exactly what import does.
+puts("  [snippet] pasted inside main(), sees local n = ");
+put_dec(n);
+putc('\n');
+n += 100;

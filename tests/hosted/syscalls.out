@@ -1,0 +1,5 @@
+raw write syscall
+wrote 18 bytes
+bad fd -> -EBADF
+getpid ok
+direct

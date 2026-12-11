@@ -1,0 +1,71 @@
+// exit: 0
+// CPU flags as conditions. `carry` means carry-out after +, borrow after -
+// on BOTH CPUs (the compiler flips ARM's inverted C flag for you).
+import "std/serial.ore";
+
+fn main() -> u64 {
+    {
+        reg a = 0xFFFF_FFFF_FFFF_FFFF;
+        a += 1;                                   // x86: add   arm: adds
+        if carry && zero { puts("max+1: carry, zero\n"); }
+    }
+    {
+        reg s: i64 = 0x7FFF_FFFF_FFFF_FFFF;
+        s += 1;
+        if overflow { puts("i64 max+1: overflow\n"); }
+    }
+    {
+        reg b = 3;
+        b -= 5;                                   // x86: jc   arm: b.cc
+        if carry && negative { puts("3-5: borrow, negative\n"); }
+    }
+    {
+        reg x = 10;
+        reg y: i64 = -1;
+        cmp x, y;
+        if below { puts("10 below -1 as unsigned\n"); }
+        cmp x, y;
+        if greater { puts("10 greater than -1 as signed\n"); }
+    }
+    {
+        reg v = 0b1010;
+        test v, 0b0100;
+        if zero { puts("bit 2 clear\n"); }
+        test v, 0b1000;
+        if !zero { puts("bit 3 set\n"); }
+    }
+
+    // one cmp, several outcomes: else-if reuses the same flags
+    for i in 0..3 {
+        cmp i, 1;
+        if below { puts("lt "); } else if zero { puts("eq "); } else { puts("gt "); }
+    }
+    putc('\n');
+
+    // 128-bit addition: propagate the carry into the high word
+    {
+        reg lo = 0xFFFF_FFFF_FFFF_FFF0;
+        reg hi = 1;
+        lo += 0x20;
+        if carry { hi += 1; }
+        put_hex(hi);
+        putc(':');
+        put_hex(lo);
+        putc('\n');
+    }
+
+    // count down with the zero flag, like `dec rcx; jnz`
+    {
+        reg n = 5;
+        reg sum = 0;
+        loop {
+            sum += n;
+            n -= 1;
+            if zero { break; }                    // one instruction: sub + jz
+        }
+        puts("sum ");
+        put_dec(sum);
+        putc('\n');
+    }
+    return 0;
+}

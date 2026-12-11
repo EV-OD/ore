@@ -1,0 +1,52 @@
+// exit: 0
+import "std/serial.ore";
+
+fn twice(x: u64) -> u64 { return x * 2; }
+fn square(x: u64) -> u64 { return x * x; }
+fn plus1(x: u64) -> u64 { return x + 1; }
+
+// a jump table: function addresses resolved by the linker
+static ops: [u64; 3] = [twice, square, plus1];
+static names: [u64; 3] = ["twice", "square", "plus1"];
+
+// call whatever function `f` points to
+fn apply(f: u64, v: u64) -> u64 {
+    return f(v);
+}
+
+fn main() -> u64 {
+    for i in 0..3 {
+        reg f = [ops + i * 8];
+        puts(u64[names + i * 8] as *u8);
+        puts("(7) = ");
+        put_dec(f(7));                   // call rbx/r12.. / blr x20..
+        putc('\n');
+    }
+    puts("apply(square, 9) = ");
+    put_dec(apply(square, 9));
+    putc('\n');
+    puts("table[1](5) = ");
+    put_dec(([ops + 8])(5));             // call straight through memory
+    putc('\n');
+
+    // inline asm operands: {name} becomes the variable's register
+    {
+        reg a = 20;
+        reg b = 22;
+        reg c = 0;
+        #[x86] { asm { "lea {c}, [{a} + {b}]" } }
+        #[arm] { asm { "add {c}, {a}, {b}" } }
+        puts("asm add ");
+        put_dec(c);
+        putc('\n');
+    }
+
+    // portable intrinsics
+    {
+        reg t0 = cycles();               // rdtsc / cntvct_el0
+        barrier();                       // mfence / dsb sy
+        reg t1 = cycles();
+        if t1 >= t0 { puts("cycle counter ok\n"); }
+    }
+    return 0;
+}

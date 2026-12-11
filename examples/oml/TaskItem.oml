@@ -1,0 +1,16 @@
+// TaskItem.oml — one row of the task list: a reusable component.
+// The file name is the type name: `TaskItem { }` in markup, or
+// `new_TaskItem(parent)` from Ore.
+
+Row {
+    spacing: 8
+
+    // what users of the component can set and read:
+    //   TaskItem { title: "Buy milk" }   or   TaskItem_set_title(item, "Buy milk")
+    property alias title: label.text
+    property alias done: box.checked
+
+    CheckBox { id: box; onToggled: task_toggled(dom_parent(this)) }
+    Text { id: label; width: 300 }
+    Button { text: "Remove"; onClicked: remove_task(dom_parent(this)) }
+}

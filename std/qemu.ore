@@ -1,0 +1,4 @@
+// std/qemu.ore — kept for older programs; exit() lives in os.ore now.
+
+#once
+import once "os.ore";

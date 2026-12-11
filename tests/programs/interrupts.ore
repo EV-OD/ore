@@ -1,0 +1,46 @@
+// exit: 0
+// bare-only
+// Software exceptions and a hardware timer interrupt, on both CPUs.
+import "std/serial.ore";
+import "std/timer.ore";
+
+static ticks: u64 = 0;
+static breaks: u64 = 0;
+
+isr on_timer() {
+    ticks += 1;
+    timer_ack();
+}
+
+isr on_break() {
+    breaks += 1;
+    #[arm] {
+        // brk does not advance the PC: skip the 4-byte instruction ourselves
+        msr("elr_el1", mrs("elr_el1") + 4);
+    }
+    // (x86 int3 is a trap: the saved RIP already points past it)
+}
+
+#[x86] { vectors { 3 => on_break, 32 => on_timer } }
+#[arm] { vectors { sync => on_break, irq => on_timer } }
+
+fn main() -> u64 {
+    for i in 0..3 {
+        #[x86] { asm { "int3" } }
+        #[arm] { asm { "brk #0" } }
+    }
+    puts("breakpoints handled: ");
+    put_dec(breaks);
+    putc('\n');
+
+    timer_start(100);
+    irq_on();
+    while ticks < 5 {
+        wait();                       // hlt / wfi: sleep until an interrupt
+    }
+    irq_off();
+    if ticks >= 5 {
+        puts("timer interrupts: at least 5\n");
+    }
+    return 0;
+}

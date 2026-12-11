@@ -1,0 +1,42 @@
+// exit: 0
+// bare-only
+// Wake the 3 secondary cores (QEMU -smp 4): each checks in and sets its bit.
+// No `vectors` block on purpose: waking cores must not need one.
+import "std/io.ore";
+import "std/multicore.ore";
+
+static checked_in: u64;
+static core_mask: u64;
+
+fn ap_main(core: u64) {
+    atomic_add(&checked_in, 1);
+    reg bit = 1 << core_id();
+    reg old = atomic_load(&core_mask);
+    loop {                                  // atomic OR, built from compare-and-swap
+        reg got = atomic_cas(&core_mask, old, old | bit);
+        if got == old { break; }
+        old = got;
+    }
+    loop { wait(); }
+}
+
+fn main() -> u64 {
+    core_mask = 1;                          // core 0: us
+    cores_start(ap_main);
+    reg spins = 0;
+    while atomic_load(&checked_in) < 3 {
+        spins += 1;
+        if spins > 500000000 {
+            puts("timeout: only ");
+            put_dec(checked_in);
+            puts(" cores checked in\n");
+            return 1;
+        }
+    }
+    puts("cores checked in: ");
+    put_dec(checked_in);
+    puts(", core mask: ");
+    put_hex(core_mask);
+    putc('\n');
+    return 0;
+}

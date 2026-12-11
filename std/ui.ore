@@ -1,0 +1,467 @@
+// std/ui.ore — a text-mode UI library: colors, boxes, panels, progress
+// bars, menus and keyboard input. Same code on every target:
+//
+//   bare metal   ANSI escape codes over the serial port; QEMU forwards
+//                them to your terminal, and your keys back to the UART
+//   macOS        ANSI escape codes on stdout; keys from stdin in raw mode
+//
+// Drawing goes into a 16 KiB buffer; nothing appears until ui_flush().
+// Build a whole frame, then flush once: no flicker, and on macOS a frame
+// costs one write() syscall instead of one per character.
+//
+//   ui_begin()                        full-screen mode (alternate screen,
+//                                     hidden cursor, raw keyboard)
+//   ui_end()                          restore the terminal
+//   ui_flush()                        send everything drawn so far
+//
+//   ui_clear()  ui_goto(x, y)         x = column, y = row, both from 0
+//   ui_text(x, y, s)  ui_puts(s)  ui_putc(c)  ui_num(n)
+//   ui_fg(color)  ui_bg(color)  ui_bold()  ui_reverse()  ui_reset()
+//   ui_fill(x, y, w, h, ch)           a rectangle of one character
+//   ui_box(x, y, w, h)                a line-drawn frame
+//   ui_panel(x, y, w, h, title, color)  cleared box with a title
+//   ui_bar(x, y, w, value, max, color)  a progress bar
+//   ui_list(x, y, w, items, n, sel)   a menu: items is an array of string
+//                                     addresses, sel is highlighted
+//
+//   ui_key()                          the next key, or KEY_NONE (never waits)
+//   ui_wait_key()                     wait for a key
+//   ui_sleep_ms(ms)                   pause (exact on ARM and macOS; x86
+//                                     uses the PIT, also exact)
+//
+// Colors: Color.Black .. Color.White (0-7), Color.Gray .. Color.BrightWhite (8-15).
+// Keys: plain characters as themselves ('q', ' ', ...), plus KEY_UP/DOWN/
+// LEFT/RIGHT, KEY_ENTER, KEY_ESC, KEY_BACKSPACE, KEY_TAB.
+// The screen is assumed to be at least UI_W x UI_H (80 x 24).
+
+#once
+
+import once "io.ore";
+import once "os.ore";
+#[macos] {
+    import once "thread.ore";
+}
+
+const UI_W = 80;
+const UI_H = 24;
+const UI_BUF_SIZE = 16384;
+
+enum Color: u8 {
+    Black, Red, Green, Yellow, Blue, Magenta, Cyan, White,
+    Gray, BrightRed, BrightGreen, BrightYellow, BrightBlue, BrightMagenta, BrightCyan, BrightWhite,
+}
+
+const KEY_NONE = 0;
+const KEY_TAB = 9;
+const KEY_ENTER = 13;
+const KEY_ESC = 27;
+const KEY_BACKSPACE = 127;
+const KEY_UP = 0x101;
+const KEY_DOWN = 0x102;
+const KEY_RIGHT = 0x103;
+const KEY_LEFT = 0x104;
+
+const UI_NO_BYTE = 0x100;              // "nothing to read" (bytes are 0..255)
+
+// ------------------------------------------------------------------ output
+
+static ui_buf: [u8; 16384];
+static ui_len: u64;
+
+fn ui_flush() {
+    if ui_len != 0 {
+        write_bytes(ui_buf, ui_len);
+        ui_len = 0;
+    }
+}
+
+fn ui_putc(c: u8) {
+    reg ch: u8 = c;
+    if ui_len == UI_BUF_SIZE {
+        ui_flush();
+    }
+    u8[ui_buf + ui_len] = ch;
+    ui_len += 1;
+}
+
+fn ui_puts(s: *u8) {
+    reg p: *u8 = s;
+    loop {
+        reg c: u8 = [p];
+        if c == 0 { break; }
+        ui_putc(c);
+        p += 1;
+    }
+}
+
+// up to `max` characters of s; returns how many were written
+fn ui_putn(s: *u8, max: u64) -> u64 {
+    reg p: *u8 = s;
+    reg limit = max;
+    reg n = 0;
+    while n < limit {
+        reg c: u8 = u8[p + n];
+        if c == 0 { break; }
+        ui_putc(c);
+        n += 1;
+    }
+    return n;
+}
+
+fn ui_num(n: u64) {
+    reg v = n;
+    let digits: [u8; 24];
+    reg end: *u8 = digits + 24;
+    reg q: *u8 = end;
+    loop {
+        q -= 1;
+        [q] = (v % 10 + '0') as u8;
+        v = v / 10;
+        if v == 0 { break; }
+    }
+    while q < end {
+        ui_putc([q]);
+        q += 1;
+    }
+}
+
+// s, n times (n is clamped: a negative width wraps to a huge number)
+fn ui_repeat(s: *u8, n: u64) {
+    reg str: *u8 = s;
+    reg k = n;
+    if k > 4096 { return; }
+    repeat k {
+        ui_puts(str);
+    }
+}
+
+fn ui_rep_char(c: u8, n: u64) {
+    reg ch: u8 = c;
+    reg k = n;
+    if k > 4096 { return; }
+    repeat k {
+        ui_putc(ch);
+    }
+}
+
+// ------------------------------------------------------- escape sequences
+
+// CSI = ESC [ — the prefix of almost every terminal command
+fn ui_csi() {
+    ui_putc(27);
+    ui_putc('[');
+}
+
+fn ui_goto(x: u64, y: u64) {
+    reg col = x;
+    reg row = y;
+    ui_csi();                          // ESC [ row ; col H   (1-based)
+    ui_num(row + 1);
+    ui_putc(';');
+    ui_num(col + 1);
+    ui_putc('H');
+}
+
+// SGR: "select graphic rendition" — colors and text attributes
+fn ui_sgr(n: u64) {
+    reg v = n;
+    ui_csi();
+    ui_num(v);
+    ui_putc('m');
+}
+
+fn ui_fg(c: u64) {
+    reg k = c;
+    if k < 8 { ui_sgr(30 + k); } else { ui_sgr(90 + k - 8); }
+}
+
+fn ui_bg(c: u64) {
+    reg k = c;
+    if k < 8 { ui_sgr(40 + k); } else { ui_sgr(100 + k - 8); }
+}
+
+fn ui_reset() { ui_sgr(0); }
+fn ui_bold() { ui_sgr(1); }
+fn ui_reverse() { ui_sgr(7); }
+
+fn ui_clear() {
+    ui_puts("\x1b[2J\x1b[H");          // erase screen, cursor home
+}
+
+fn ui_cursor(show: u64) {
+    if show != 0 { ui_puts("\x1b[?25h"); } else { ui_puts("\x1b[?25l"); }
+}
+
+fn ui_begin() {
+    #[macos] { ui_raw_on(); }
+    ui_puts("\x1b[?1049h");            // switch to the alternate screen
+    ui_puts("\x1b[?25l");              // hide the cursor
+    ui_reset();
+    ui_clear();
+}
+
+fn ui_end() {
+    ui_reset();
+    ui_puts("\x1b[?25h");              // show the cursor
+    ui_puts("\x1b[?1049l");            // back to the normal screen
+    ui_flush();
+    #[macos] { ui_raw_off(); }
+}
+
+// ----------------------------------------------------------------- drawing
+
+fn ui_text(x: u64, y: u64, s: *u8) {
+    reg str: *u8 = s;
+    ui_goto(x, y);
+    ui_puts(str);
+}
+
+fn ui_fill(x: u64, y: u64, w: u64, h: u64, ch: u8) {
+    reg col = x;
+    reg row = y;
+    reg width = w;
+    reg c: u8 = ch;
+    reg end = y + h;
+    while row < end {
+        ui_goto(col, row);
+        ui_rep_char(c, width);
+        row += 1;
+    }
+}
+
+fn ui_box(x: u64, y: u64, w: u64, h: u64) {
+    reg col = x;
+    reg row = y;
+    reg width = w;
+    reg bottom = y + h - 1;
+    ui_goto(col, row);
+    ui_puts("┌");
+    ui_repeat("─", width - 2);
+    ui_puts("┐");
+    reg r = row + 1;
+    while r < bottom {
+        ui_goto(col, r);
+        ui_puts("│");
+        ui_goto(col + width - 1, r);
+        ui_puts("│");
+        r += 1;
+    }
+    ui_goto(col, bottom);
+    ui_puts("└");
+    ui_repeat("─", width - 2);
+    ui_puts("┘");
+}
+
+fn ui_panel(x: u64, y: u64, w: u64, h: u64, title: *u8, color: u64) {
+    reg col = x;
+    reg row = y;
+    reg width = w;
+    reg height = h;
+    reg t: *u8 = title;
+    reg c = color;
+    ui_fill(col + 1, row + 1, width - 2, height - 2, ' ');
+    ui_fg(c);
+    ui_box(col, row, width, height);
+    ui_bold();
+    ui_goto(col + 2, row);
+    ui_putc(' ');
+    ui_putn(t, width - 6);
+    ui_putc(' ');
+    ui_reset();
+}
+
+fn ui_bar(x: u64, y: u64, w: u64, value: u64, max: u64, color: u64) {
+    reg width = w;
+    reg v = value;
+    reg m = max;
+    reg c = color;
+    ui_goto(x, y);
+    if m == 0 { m = 1; }
+    if v > m { v = m; }
+    reg filled = width * v / m;
+    ui_fg(c);
+    ui_repeat("█", filled);
+    ui_fg(Color.Gray);
+    ui_repeat("░", width - filled);
+    ui_reset();
+}
+
+// one menu line, padded to `w` columns; highlighted if `on`
+fn ui_item(x: u64, y: u64, w: u64, s: *u8, on: u64) {
+    reg width = w;
+    reg str: *u8 = s;
+    reg hl = on;
+    ui_goto(x, y);
+    if hl != 0 {
+        ui_reverse();
+        ui_puts(" > ");
+    } else {
+        ui_puts("   ");
+    }
+    reg used = 3 + ui_putn(str, width - 3);
+    ui_rep_char(' ', width - used);
+    ui_reset();
+}
+
+fn ui_list(x: u64, y: u64, w: u64, items: *u64, n: u64, sel: u64) {
+    reg col = x;
+    reg row = y;
+    reg width = w;
+    reg list: *u64 = items;
+    reg count = n;
+    let selected: u64 = sel;
+    for i in 0..count {
+        ui_item(col, row + i, width, u64[list + i * 8], i == selected);
+    }
+}
+
+// ------------------------------------------------------------------- input
+
+#[bare] {
+    #[x86] {
+        // 16550: line status bit 0 = a received byte is waiting
+        fn ui_read_byte() -> u64 {
+            if inb(COM1_LSR) & 1 == 0 { return UI_NO_BYTE; }
+            return inb(COM1);
+        }
+    }
+    #[arm] {
+        const FR_RXFE = 0x10;              // PL011 flag: receive FIFO empty
+        fn ui_read_byte() -> u64 {
+            if UART0.fr & FR_RXFE != 0 { return UI_NO_BYTE; }
+            return UART0.dr & 0xFF;
+        }
+    }
+}
+
+#[macos] {
+    // termios (macOS arm64): 4 x u64 flags, 20 control chars, 2 x u64 speeds
+    extern fn tcgetattr(fd: u64, t: *u8) -> u64;
+    extern fn tcsetattr(fd: u64, action: u64, t: *u8) -> u64;
+    const TIO_LFLAG = 24;
+    const TIO_VMIN = 48;                   // c_cc[16]
+    const TIO_VTIME = 49;                  // c_cc[17]
+    const ECHO = 0x8;
+    const ICANON = 0x100;
+    const F_GETFL = 3;
+    const F_SETFL = 4;
+    const O_NONBLOCK = 0x4;
+    static ui_saved_tio: [u8; 72];
+    static ui_raw_tio: [u8; 72];
+    static ui_is_raw: u64;
+    static ui_is_nonblock: u64;
+    static ui_saved_flags: u64;
+
+    // Keys must never make the UI wait:
+    //   terminal   raw mode — keys arrive one at a time, unechoed, and with
+    //              VMIN = VTIME = 0 read() returns at once. Ctrl-C still works.
+    //   pipe/file  O_NONBLOCK on stdin (raw syscall fcntl). Not for a
+    //              terminal: there stdin and stdout are one open file, and
+    //              stdout would turn non-blocking too.
+    fn ui_raw_on() {
+        if tcgetattr(0, ui_saved_tio) as u32 != 0 {   // C int: only the low 32 bits
+            ui_saved_flags = syscall(SYS_FCNTL, 0, F_GETFL);
+            syscall(SYS_FCNTL, 0, F_SETFL, ui_saved_flags | O_NONBLOCK);
+            ui_is_nonblock = 1;
+            return;
+        }
+        for i in 0..9 {
+            u64[ui_raw_tio + i * 8] = u64[ui_saved_tio + i * 8];
+        }
+        u64[ui_raw_tio + TIO_LFLAG] = u64[ui_raw_tio + TIO_LFLAG] & ~(ECHO | ICANON);
+        u8[ui_raw_tio + TIO_VMIN] = 0;
+        u8[ui_raw_tio + TIO_VTIME] = 0;
+        tcsetattr(0, 0, ui_raw_tio);       // TCSANOW
+        ui_is_raw = 1;
+    }
+
+    fn ui_raw_off() {
+        if ui_is_nonblock != 0 {
+            syscall(SYS_FCNTL, 0, F_SETFL, ui_saved_flags);  // blocking again, as before
+            ui_is_nonblock = 0;
+        }
+        if ui_is_raw != 0 {
+            tcsetattr(0, 0, ui_saved_tio);
+            ui_is_raw = 0;
+        }
+    }
+
+    fn ui_read_byte() -> u64 {
+        let b: [u8; 1];
+        reg r: i64 = syscall(SYS_READ, 0, b, 1);
+        if r == 1 { return [b]; }
+        return UI_NO_BYTE;
+    }
+}
+
+// the rest of an escape sequence arrives right behind the ESC
+fn ui_next_byte() -> u64 {
+    repeat 20000 {
+        reg b = ui_read_byte();
+        if b != UI_NO_BYTE { return b; }
+    }
+    return UI_NO_BYTE;
+}
+
+fn ui_key() -> u64 {
+    reg b = ui_read_byte();
+    match b {
+        UI_NO_BYTE => return KEY_NONE,
+        10 | 13 => return KEY_ENTER,
+        8 | 127 => return KEY_BACKSPACE,
+        27 => { }
+        _ => return b,
+    }
+    // ESC [ A..D = arrow keys; a lone ESC is the Escape key
+    if ui_next_byte() != '[' { return KEY_ESC; }
+    match ui_next_byte() {
+        'A' => return KEY_UP,
+        'B' => return KEY_DOWN,
+        'C' => return KEY_RIGHT,
+        'D' => return KEY_LEFT,
+        _ => return KEY_ESC,
+    }
+    return KEY_ESC;
+}
+
+fn ui_wait_key() -> u64 {
+    loop {
+        reg k = ui_key();
+        if k != KEY_NONE { return k; }
+        ui_sleep_ms(5);
+    }
+    return KEY_NONE;
+}
+
+// ------------------------------------------------------------------- timing
+
+#[bare] {
+    #[x86] {
+        // 1 ms with PIT channel 2 (the old speaker timer): load 1193 counts
+        // in one-shot mode, then poll its output bit at port 0x61
+        fn ui_pit_1ms() {
+            outb(0x61, (inb(0x61) & 0xFC) | 1);   // gate on, speaker off
+            outb(0x43, 0xB0);                     // ch 2, lo/hi byte, mode 0
+            outb(0x42, 0xA9);                     // 1193 = 0x04A9
+            outb(0x42, 0x04);
+            while inb(0x61) & 0x20 == 0 { }       // OUT2 goes high at 0
+        }
+        fn ui_sleep_ms(ms: u64) {
+            reg k = ms;
+            repeat k { ui_pit_1ms(); }
+        }
+    }
+    #[arm] {
+        // the generic timer counts at cntfrq Hz
+        fn ui_sleep_ms(ms: u64) {
+            reg end = cycles() + mrs("cntfrq_el0") / 1000 * ms;
+            while cycles() < end { pause(); }
+        }
+    }
+}
+
+#[macos] {
+    fn ui_sleep_ms(ms: u64) {
+        usleep(ms * 1000);
+    }
+}

@@ -1,0 +1,44 @@
+// examples/pgmirror.ore — follow live changes of a PostgreSQL table from Ore.
+//
+//   oredb/testenv/pg.sh up                       (a local primary + standby)
+//   (cd oredb && cargo build --release)
+//   orec run examples/pgmirror.ore --target arm-macos
+//
+// then change public.orders on the primary (port 54321) and watch.
+
+import "std/pgmirror.ore";
+
+fn main() -> u64 {
+    reg m = oredb_open("host=127.0.0.1 port=54322 user=oredb password=oredb dbname=oredb", "public.orders");
+    if m == 0 {
+        puts("oredb: ");
+        puts(oredb_error());
+        putc('\n');
+        return 1;
+    }
+    puts("mirroring public.orders: ");
+    put_dec(oredb_row_count(m, "public.orders"));
+    puts(" rows; waiting for changes (stops after 15 s of quiet)\n");
+
+    reg idle = 0;
+    while idle < 15 {
+        reg op: i64 = oredb_next(m, 1000);
+        if op == PG_NONE {
+            idle += 1;
+            continue;
+        }
+        if op == PG_ERROR {
+            puts("oredb: ");
+            puts(oredb_error());
+            putc('\n');
+            break;
+        }
+        idle = 0;
+        pg_print_change(m, op);
+    }
+    puts("now mirroring ");
+    put_dec(oredb_row_count(m, "public.orders"));
+    puts(" rows\n");
+    oredb_close(m);
+    return 0;
+}

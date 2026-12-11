@@ -1,0 +1,7 @@
+EV_NONE
+EV_BUTTON 7
+EV_BUTTON 8
+checked 1, then 0
+text: héllo (6 bytes)
+snapshot written
+EV_CLOSE

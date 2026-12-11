@@ -1,0 +1,8 @@
+start: 0 of 3 done, progress 0%, list has 3, status "Ready"
+added: 0 of 4 done, progress 0%, list has 4, status "Added"
+ticked: 1 of 4 done, progress 25%, list has 4, status "Nice work!"
+first task: Design the UI in OML, done 1
+empty add: 1 of 4 done, progress 25%, list has 4, status "Type a task first"
+from Ore: 2 of 5 done, progress 40%, list has 5, status "Type a task first"
+cleared: 0 of 3 done, progress 0%, list has 3, status "Cleared"
+layout: list at y 130, 3 rows

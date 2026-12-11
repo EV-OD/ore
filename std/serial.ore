@@ -1,0 +1,4 @@
+// std/serial.ore — kept for older programs; everything lives in io.ore now.
+
+#once
+import once "io.ore";

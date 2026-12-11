@@ -1,0 +1,81 @@
+// exit: 3
+import "std/serial.ore";
+import "std/qemu.ore";
+
+static counter: u64 = 10;
+static small: u16 = 0xFFFF;
+static table: [u32; 6] = [1, 1, 2, 3, 5, 8];
+static buf: [u8; 16];
+static msg: *u8 = "static string\n";
+
+fn sum(p: *u32, n: u64) -> u64 {
+    reg total = 0;
+    for i in 0..n {
+        total += [p + i * 4];        // *u32 -> 4-byte loads; offsets are in bytes
+    }
+    return total;
+}
+
+// nested calls with complex arguments (evaluated, pushed, then popped into r0..r2)
+fn mix(a: u64, b: u64, c: u64) -> u64 {
+    return a * 100 + b * 10 + c;
+}
+
+fn main() -> u64 {
+    // statics
+    counter += 5;
+    puts("counter ");
+    put_dec(counter);                 // 15
+    putc('\n');
+    small += 2;                       // 16-bit wrap
+    puts("small ");
+    put_dec(small);                   // 1
+    putc('\n');
+    puts("table sum ");
+    put_dec(sum(table, 6));           // 20
+    putc('\n');
+    puts(msg);
+
+    // explicit-width memory access
+    u32[table + 4] = 0xDEADBEEF;
+    puts("table[1] ");
+    put_hex(u32[table + 4]);
+    putc('\n');
+    puts("low byte ");
+    put_hex(u8[table + 4]);           // little endian: 0xef
+    putc('\n');
+
+    // building a string in a buffer
+    reg p: *u8 = buf;
+    for i in 0..5 {
+        [p + i] = ('a' + i) as u8;
+    }
+    [p + 5] = '\n';
+    [p + 6] = 0;
+    puts(buf);
+
+    // stack variables
+    let x: u64 = 6;
+    let y: u32 = 7;
+    let z: i16 = -3;
+    x = x * y;
+    puts("let ");
+    put_dec(x);                       // 42
+    putc(' ');
+    put_dec(-(z * 2) as u64);         // 6
+    putc('\n');
+
+    // address of a stack variable, written through a pointer
+    reg px: *u64 = &x;
+    [px] = 1234;
+    puts("via ptr ");
+    put_dec(x);
+    putc('\n');
+
+    puts("mix ");
+    put_dec(mix(sum(table, 1), mix(0, 0, 2), counter - 10));   // 1,2,5 -> 125
+    putc('\n');
+
+    exit(3);                          // early exit through std/qemu.ore
+    return 99;
+}

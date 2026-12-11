@@ -1,0 +1,20 @@
+// examples/import_demo.ore — import is a paste, not a module system.
+//
+// See the result with:   orec expand examples/import_demo.ore
+
+import "std/serial.ore";
+
+fn main() -> u64 {
+    reg n = 7;
+
+    puts("before the paste\n");
+    import "snippets/greet_body.ore";     // pasted here, inside main()
+    puts("after the paste, n = ");
+    put_dec(n);                           // 107: the snippet changed our local
+    putc('\n');
+
+    // pasting the same snippet twice runs it twice
+    import "snippets/greet_body.ore";
+
+    return n - 200;                       // 7
+}

@@ -1,0 +1,42 @@
+// std/thread.ore — OS threads (macOS). The kernel schedules them across
+// every core, so this is also how an Ore program uses multiple cores.
+//
+//   reg t = spawn(worker, arg);   // run worker(arg) on a new thread
+//   reg result = join(t);         // wait for it; get worker's return value
+//   cpu_count()                   // how many cores the machine has
+//
+// A thread function is a normal Ore fn: `fn worker(arg: u64) -> u64`.
+// pthreads call it with the C ABI, and on arm64 Ore's ABI *is* the C ABI
+// (args in x0..x5, result in x0, x19..x28 callee-saved), so no glue is needed.
+
+#once
+
+#[macos] {
+    extern fn pthread_create(thread: *u64, attr: u64, start: u64, arg: u64) -> u64;
+    extern fn pthread_join(thread: u64, result: *u64) -> u64;
+    extern fn sysctlbyname(name: *u8, out: *u64, outlen: *u64, newp: u64, newlen: u64) -> u64;
+    extern fn usleep(micros: u64) -> u64;
+
+    fn spawn(f: u64, arg: u64) -> u64 {
+        let handle: u64 = 0;
+        pthread_create(&handle, 0, f, arg);
+        return handle;
+    }
+
+    fn join(t: u64) -> u64 {
+        let result: u64 = 0;
+        pthread_join(t, &result);
+        return result;
+    }
+
+    fn cpu_count() -> u64 {
+        let n: u64 = 0;               // hw.ncpu is a 32-bit int: the upper half stays 0
+        let len: u64 = 4;
+        sysctlbyname("hw.ncpu", &n, &len, 0, 0);
+        return n;
+    }
+
+    fn sleep_ms(ms: u64) {
+        usleep(ms * 1000);
+    }
+}

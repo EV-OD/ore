@@ -1,0 +1,7 @@
+twice(7) = 14
+square(7) = 49
+plus1(7) = 8
+apply(square, 9) = 81
+table[1](5) = 25
+asm add 42
+cycle counter ok

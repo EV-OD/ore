@@ -1,0 +1,67 @@
+// exit: 0
+// bare-only
+// The preemptive scheduler on 4 cores: 6 workers + a reporter + idle tasks.
+// More tasks than cores, so tasks get preempted and move between cores.
+import "std/io.ore";
+import "std/os.ore";
+import "std/sched.ore";
+
+const NW = 6;
+static counts: [u64; 8];
+static masks: [u64; 8];
+
+fn worker(id: u64) -> u64 {
+    reg me = id;
+    loop {
+        atomic_add(counts + me * 8, 1);
+        u64[masks + me * 8] = u64[masks + me * 8] | (1 << core_id());
+    }
+    return 0;
+}
+
+fn idle(x: u64) -> u64 {
+    loop { pause(); }
+    return 0;
+}
+
+static spawned: u64;
+static refused: u64;
+
+fn reporter(x: u64) -> u64 {
+    while atomic_load(&sched_ticks) < 120 { pause(); }
+    reg alive = 0;
+    reg moved = 0;
+    for i in 0..NW {
+        if u64[counts + i * 8] > 0 { alive += 1; }
+        if popcount(u64[masks + i * 8]) > 1 { moved += 1; }
+    }
+    puts("workers that ran: ");
+    put_dec(alive);
+    puts("/6\n");
+    if moved > 0 { puts("tasks moved between cores: yes\n"); }
+    puts("spawned: ");
+    put_dec(spawned);
+    puts(", refused when full: ");
+    put_dec(refused);
+    putc('\n');
+    exit(0);
+    return 0;
+}
+
+fn main() -> u64 {
+    for i in 0..NW {
+        sched_spawn(worker, i);
+    }
+    sched_spawn(reporter, 0);
+    spawned = NW + 1;
+    for i in 0..8 {                          // only 5 more slots are free
+        if sched_spawn(idle, 0) == 0 { refused += 1; } else { spawned += 1; }
+    }
+    cores_start(ap_main);
+    sched_start(100);
+    return 0;
+}
+
+fn ap_main(core: u64) {
+    sched_start(100);
+}

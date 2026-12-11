@@ -1,0 +1,57 @@
+// exit: 9
+import "std/serial.ore";
+
+// a hand-written assembly function: no prologue, no epilogue
+#[x86] {
+    naked fn add3(a: u64, b: u64, c: u64) -> u64 {
+        asm {
+            "lea rax, [rdi + rsi]"
+            "add rax, rdx"
+            "ret"
+        }
+    }
+}
+#[arm] {
+    naked fn add3(a: u64, b: u64, c: u64) -> u64 {
+        asm {
+            "add x0, x0, x1"
+            "add x0, x0, x2"
+            "ret"
+        }
+    }
+}
+
+fn main() -> u64 {
+    // portable virtual registers
+    r6 = 40;
+    r7 = r6 + 2;
+    puts("r7 ");
+    put_dec(r7);
+    putc('\n');
+
+    // pinning a variable to a register you choose
+    reg acc in r9 = 1;
+    for i in 0..5 { acc *= 2; }
+    puts("pinned ");
+    put_dec(acc);
+    putc('\n');
+
+    // physical registers, per target
+    #[x86] { @r15 = 7; r6 = @r15; }
+    #[arm] { @x23 = 7; r6 = @x23; }
+    puts("phys ");
+    put_dec(r6);
+    putc('\n');
+
+    puts("naked add3 ");
+    put_dec(add3(1, 2, 3));
+    putc('\n');
+
+    // inline asm reading the stack pointer: it is 16-byte aligned on ARM
+    #[x86] { asm { "mov rax, rsp" } r6 = @rax; }
+    #[arm] { asm { "mov x9, sp" } r6 = @x9; }
+    puts("sp nonzero ");
+    put_dec(r6 != 0);
+    putc('\n');
+    return 9;
+}

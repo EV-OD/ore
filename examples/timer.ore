@@ -1,0 +1,32 @@
+// examples/timer.ore — a hardware timer interrupt, same source on both CPUs.
+//
+//   orec run examples/timer.ore --target x86
+//   orec run examples/timer.ore --target arm
+
+import "std/serial.ore";
+import "std/timer.ore";
+
+static ticks: u64 = 0;
+
+// The CPU jumps here 10 times a second. `isr` saves every register,
+// and returns with iretq (x86) / eret (ARM).
+isr on_tick() {
+    ticks += 1;
+    putc('.');
+    timer_ack();
+}
+
+#[x86] { vectors { 32 => on_tick } }    // IDT entry 32 = PIC IRQ0
+#[arm] { vectors { irq => on_tick } }   // VBAR_EL1 IRQ slot
+
+fn main() -> u64 {
+    puts("ticking");
+    timer_start(10);
+    irq_on();
+    while ticks < 10 {
+        wait();                          // hlt / wfi
+    }
+    irq_off();
+    puts(" one second!\n");
+    return 0;
+}

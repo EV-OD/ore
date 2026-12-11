@@ -1,0 +1,21 @@
+add 107
+sub 93
+mul 700
+div 14
+rem 2
+and 4
+or  103
+xor 99
+shl 112
+shr 25
+prec 11
+neg?  1
+sdiv  14
+srem  2
+sar   25
+0x123456789abcdef0
+big>>60 1
+u8 wrap 4
+i8 wrap<0 1
+cast 255
+x 28

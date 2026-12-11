@@ -1,0 +1,6 @@
+sizeof Point 8, Rect 20, Node 24, Rect.color at 16
+origin 3,-4
+area 50 color 200
+A B C total 600
+wxyz
+origin.y via pointer 42

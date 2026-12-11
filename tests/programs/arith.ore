@@ -1,0 +1,63 @@
+// exit: 42
+import "std/serial.ore";
+
+const BIG = 0x1234_5678_9ABC_DEF0;
+
+fn show(label: *u8, v: u64) {
+    reg x = v;
+    puts(label);
+    put_dec(x);
+    putc('\n');
+}
+
+fn main() -> u64 {
+    reg a = 100;
+    reg b = 7;
+    show("add ", a + b);
+    show("sub ", a - b);
+    show("mul ", a * b);
+    show("div ", a / b);
+    show("rem ", a % b);
+    show("and ", a & b);
+    show("or  ", a | b);
+    show("xor ", a ^ b);
+    show("shl ", b << 4);
+    show("shr ", a >> 2);
+    show("prec ", 2 + 3 * 4 - (10 - 4) / 2);   // 11
+
+    // signed math (a block: its registers are free again after the `}`)
+    {
+    reg s: i64 = -100;
+    reg q: i64 = s / 7;                         // -14
+    show("neg?  ", (q < 0) as u64);
+    show("sdiv  ", -q as u64);
+    show("srem  ", -(s % 7) as u64);            // 2
+    show("sar   ", -(s >> 2) as u64);           // 25
+    }
+
+    // big immediates need movabs / movz+movk
+    {
+    reg big = BIG;
+    put_hex(big);
+    putc('\n');
+    show("big>>60 ", big >> 60);
+    }
+
+    // narrow types wrap like hardware registers
+    {
+    reg c: u8 = 250;
+    c += 10;
+    show("u8 wrap ", c);                        // 4
+    reg w: i8 = 127;
+    w += 1;
+    show("i8 wrap<0 ", (w < 0) as u64);
+    show("cast ", 0x1FF as u8);                 // 255
+    }
+
+    // compound assignment on non-registers goes through acc
+    reg x = 5;
+    x *= x + 1;                                 // 30
+    x -= 2;
+    show("x ", x);
+    return 42;
+}

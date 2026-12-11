@@ -1,0 +1,104 @@
+// examples/ui_demo.ore — an interactive dashboard built with std/ui.ore.
+// The same file runs bare-metal in QEMU (the UI travels over the serial
+// port) and as a native macOS program:
+//
+//   orec run examples/ui_demo.ore --target arm --timeout 0
+//   orec run examples/ui_demo.ore --target x86 --timeout 0
+//   orec run examples/ui_demo.ore --target arm-macos
+//
+// Keys: up/down select a service, enter toggles it, q quits.
+
+import "std/ui.ore";
+
+static names: [u64; 4] = ["Network", "Disk", "Sensors", "Logs"];
+static enabled: [u64; 4] = [1, 1, 0, 1];
+static load: [u64; 4] = [40, 70, 10, 25];
+static seed: u64 = 12345;
+
+// a small random number generator (64-bit LCG)
+fn rand(n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407;
+    return (seed >> 33) % n;
+}
+
+fn draw(sel: u64, frame: u64, last: u64) {
+    reg s = sel;
+    reg f = frame;
+    reg k = last;
+
+    // title bar
+    ui_bg(Color.Blue);
+    ui_fg(Color.BrightWhite);
+    ui_fill(0, 0, 68, 1, ' ');
+    ui_bold();
+    ui_text(2, 0, "Ore UI demo");
+    ui_reset();
+
+    // menu
+    ui_panel(0, 2, 24, 8, "Services", Color.Cyan);
+    ui_list(2, 4, 20, names, 4, s);
+
+    // live bars
+    ui_panel(25, 2, 43, 8, "Load", Color.Green);
+    for i in 0..4 {
+        ui_goto(27, 4 + i);
+        ui_putn(u64[names + i * 8], 8);
+        if u64[enabled + i * 8] != 0 {
+            ui_bar(36, 4 + i, 24, u64[load + i * 8], 100, Color.BrightGreen);
+            ui_goto(61, 4 + i);
+            ui_num(u64[load + i * 8]);
+            ui_puts("%  ");
+        } else {
+            ui_fg(Color.Gray);
+            ui_text(36, 4 + i, "(off)                       ");
+            ui_reset();
+        }
+    }
+
+    // status
+    ui_panel(0, 11, 68, 4, "Status", Color.Yellow);
+    ui_text(2, 12, "frame ");
+    ui_num(f);
+    ui_puts("   last key ");
+    if k == KEY_UP { ui_puts("up   "); }
+    else if k == KEY_DOWN { ui_puts("down "); }
+    else if k == KEY_ENTER { ui_puts("enter"); }
+    else if k == KEY_NONE { ui_puts("-    "); }
+    else { ui_num(k); ui_puts("   "); }
+    ui_fg(Color.Gray);
+    ui_text(2, 13, "up/down: select   enter: toggle   q: quit");
+    ui_reset();
+    ui_flush();
+}
+
+fn main() -> u64 {
+    ui_begin();
+    reg sel = 0;
+    reg frame = 0;
+    reg last = KEY_NONE;
+    loop {
+        reg k = ui_key();
+        if k == 'q' { break; }
+        if k != KEY_NONE { last = k; }
+        if k == KEY_UP && sel > 0 { sel -= 1; }
+        if k == KEY_DOWN && sel < 3 { sel += 1; }
+        if k == KEY_ENTER {
+            u64[enabled + sel * 8] = u64[enabled + sel * 8] ^ 1;
+        }
+        // wander the load values
+        for i in 0..4 {
+            reg v = u64[load + i * 8] + rand(21);
+            if v < 10 { v = 10; }
+            v -= 10;
+            if v > 100 { v = 100; }
+            u64[load + i * 8] = v;
+        }
+        draw(sel, frame, last);
+        frame += 1;
+        if frame == 6000 { break; }      // give up after ~5 minutes
+        ui_sleep_ms(50);
+    }
+    ui_end();
+    puts("bye from the Ore UI demo\n");
+    return 0;
+}

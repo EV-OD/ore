@@ -1,0 +1,5 @@
+multiple cores: yes
+atomic counter 1600000
+locked counter 160000
+parallel sum 31996000
+distinct thread ids 8
