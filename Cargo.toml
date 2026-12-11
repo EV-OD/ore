@@ -10,4 +10,8 @@ repository = "https://github.com/EV-OD/ore"
 name = "orec"
 path = "src/main.rs"
 
+[features]
+# release archives: don't embed the source path (orec finds std/ beside itself)
+dist = []
+
 [dependencies]

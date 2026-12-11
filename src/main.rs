@@ -73,7 +73,18 @@ pub fn ore_home() -> PathBuf {
             }
         }
     }
+    source_home()
+}
+
+/// Release archives are built with `--features dist`, which leaves the
+/// build machine's path out of the binary.
+#[cfg(not(feature = "dist"))]
+fn source_home() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+#[cfg(feature = "dist")]
+fn source_home() -> PathBuf {
+    PathBuf::from(".")
 }
 
 fn parse_args() -> Result<Opts, String> {
