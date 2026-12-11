@@ -1,4 +1,5 @@
-target/
+/target/
+/oredb/target/
 ore-out/
 .DS_Store
 /dist/
