@@ -100,7 +100,7 @@ function sandboxed(work: string, cmd: string, args: string[]): [string, string[]
   if (kind === "bwrap") {
     // a read-only view of the system, an empty /tmp and /home, the engine's
     // data hidden, no network, its own process tree; plus resource limits
-    const hide = [DATA, "/home", "/root", "/etc/ore-engine", path.join(ORE_HOME, "web")].filter((p) => existsSync(p));
+    const hide = [DATA, "/home", "/root", path.join(ORE_HOME, "web")].filter((p) => existsSync(p));
     return [
       "/usr/bin/bwrap",
       [
