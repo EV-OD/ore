@@ -17,11 +17,13 @@ import { deleteFile, renameFile, saveFile } from "@/server/actions/workspace";
 type File = { path: string; content: string };
 type Diag = { file: string; line: number; col?: number; message: string; severity: "error" | "warning" };
 type Out = { kind: "out" | "err" | "info"; text: string };
-const TARGETS = [
-  { id: "arm-macos", label: "macOS arm64 (native)" },
-  { id: "arm", label: "AArch64 bare metal (QEMU)" },
-  { id: "x86", label: "x86-64 bare metal (QEMU)" },
-];
+const TARGET_LABELS: Record<string, string> = {
+  "arm-macos": "macOS arm64 (native)",
+  "x86-linux": "Linux x86-64 (native)",
+  "arm-linux": "Linux AArch64 (native)",
+  arm: "AArch64 bare metal (QEMU)",
+  x86: "x86-64 bare metal (QEMU)",
+};
 
 function registerAsm(monaco: typeof M) {
   if (monaco.languages.getLanguages().some((l) => l.id === "ore-asm")) return;
@@ -30,6 +32,7 @@ function registerAsm(monaco: typeof M) {
     tokenizer: {
       root: [
         [/\/\/.*$/, "comment"],
+        [/(^|\s)#\s.*$/, "comment"],
         [/^\s*[.\w$]+:/, "type"],
         [/^\s*\.[a-z_]+/, "annotation"],
         [/\b([xwr]\d+|[re]?[abcd]x|[re]?[sd]i|[re]?[sb]p|r\d+[dwb]?|sp|lr|xzr|wzr)\b/, "register"],
@@ -40,13 +43,26 @@ function registerAsm(monaco: typeof M) {
   });
 }
 
-export function OreIde({ slug, initialFiles, lib, examples }: { slug: string; initialFiles: File[]; lib: LibFn[]; examples: File[] }) {
+export function OreIde({
+  slug,
+  initialFiles,
+  lib,
+  examples,
+  targets: targetIds,
+}: {
+  slug: string;
+  initialFiles: File[];
+  lib: LibFn[];
+  examples: File[];
+  targets: string[];
+}) {
+  const TARGETS = targetIds.map((id) => ({ id, label: TARGET_LABELS[id] ?? id }));
   const monaco = useMonaco();
   const [files, setFiles] = useState<File[]>(initialFiles);
   const [open, setOpen] = useState<string[]>([initialFiles[0].path]);
   const [current, setCurrent] = useState(initialFiles[0].path);
   const [entry, setEntry] = useState(initialFiles.find((f) => f.path === "main.ore")?.path ?? initialFiles[0].path);
-  const [target, setTarget] = useState("arm-macos");
+  const [target, setTarget] = useState(targetIds[0]);
   const [diags, setDiags] = useState<Diag[]>([]);
   const [out, setOut] = useState<Out[]>([]);
   const [bottom, setBottom] = useState<"output" | "problems">("output");

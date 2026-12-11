@@ -605,8 +605,8 @@ impl<'a> Gen<'a> {
                 Item::Struct { name, fields, line } => self.declare_struct(name, fields, *line)?,
                 Item::Enum { name, ty, variants, line } => self.declare_enum(name, ty.as_ref(), variants, *line)?,
                 Item::Link { args, line } => {
-                    if self.t.os() != Os::MacOs {
-                        return err(*line, "`link` needs an OS target (--target arm-macos): bare-metal programs link nothing");
+                    if self.t.os() == Os::Bare {
+                        return err(*line, "`link` needs an OS target (--target arm-macos, x86-linux or arm-linux): bare-metal programs link nothing");
                     }
                     // `{ore}` stands for the Ore installation (where std/ lives),
                     // so libraries can ship next to the compiler: "-L{ore}/oredb/target/release"
@@ -674,6 +674,13 @@ impl<'a> Gen<'a> {
             self.out.push("_main:".into());
             ins(&mut self.out, "b main");
         }
+        if self.t.os() == Os::Linux && self.fns.contains_key("main") {
+            // the C runtime (crt1.o) calls `main` after setting up libc
+            let c = self.t.comment();
+            self.out.push(String::new());
+            self.out.push(format!("{c} Linux: libc's start code calls `main`"));
+            self.out.push("    .globl main".into());
+        }
         if !self.vectors.is_empty() {
             for (_, h, l) in &self.vectors {
                 match self.fns.get(h) {
@@ -694,7 +701,16 @@ impl<'a> Gen<'a> {
             s += self.t.header();
             s += "\n";
         }
+        if self.t.os() == Os::Linux {
+            // the stack is not executable
+            s += "    .section .note.GNU-stack,\"\",%progbits\n";
+        }
         for l in &self.links {
+            if self.t.os() == Os::Linux {
+                // ELF has no autolinking: orec passes these to the linker itself
+                s += &format!("{c} link: {}\n", l.join("\x1f"));
+                continue;
+            }
             // Mach-O autolinking: the linker reads these from the object file
             let quoted: Vec<String> = l.iter().map(|a| format!("\"{a}\"")).collect();
             s += &format!("    .linker_option {}\n", quoted.join(", "));
@@ -2176,9 +2192,14 @@ impl<'a> Gen<'a> {
         if info.nparams != args.len() {
             return err(line, format!("`{name}` takes {} argument(s), got {}", info.nparams, args.len()));
         }
-        let sym = if info.extern_ { self.t.extern_sym(name) } else { name.to_string() };
+        let is_extern = info.extern_;
+        let sym = if is_extern { self.t.extern_sym(name) } else { name.to_string() };
         self.place_args(args, line)?;
-        self.t.call(&mut self.out, &sym);
+        if is_extern {
+            self.t.call_extern(&mut self.out, &sym);
+        } else {
+            self.t.call(&mut self.out, &sym);
+        }
         let ret = self.t.ret_reg();
         self.t.mov(&mut self.out, acc, ret);
         Ok(())

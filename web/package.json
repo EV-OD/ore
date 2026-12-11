@@ -11,7 +11,8 @@
     "db:push": "drizzle-kit push --force",
     "auth:schema": "echo 'remove server-only from src/lib/auth.ts first' && better-auth generate --config src/lib/auth.ts --output src/lib/db/auth-schema.ts -y",
     "typecheck": "tsc --noEmit",
-    "seed": "tsx --conditions=react-server scripts/seed.ts"
+    "seed": "tsx --conditions=react-server scripts/seed.ts",
+    "engine:build": "esbuild src/engine/server.ts --bundle --platform=node --target=node18 --format=esm --outfile=dist/engine.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -49,6 +50,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "drizzle-kit": "^0.31.11",
+    "esbuild": "~0.25.12",
     "eslint": "^10",
     "eslint-config-next": "16.5.1",
     "tailwindcss": "4.3.3",

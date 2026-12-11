@@ -1,7 +1,8 @@
 // std/os.ore — talking to whatever runs below us.
 //
 //   exit(code)        stop the program, from anywhere
-//   macOS only:       raw system calls — the instruction is `svc #0x80`,
+//   write(fd, buf, len), getpid(), thread_id()   on macOS and Linux
+//   macOS:            raw system calls — the instruction is `svc #0x80`,
 //                     the call number goes in x16, arguments in x0..x5,
 //                     and the result comes back in x0 (negative = -errno).
 
@@ -61,5 +62,49 @@
     // a unique id for the calling thread
     fn thread_id() -> u64 {
         return syscall(SYS_THREAD_SELFID);
+    }
+}
+
+#[linux] {
+    // Linux system call numbers: x86-64 and AArch64 number them differently
+    // (arch/x86/entry/syscalls/syscall_64.tbl, include/uapi/asm-generic/unistd.h).
+    // The result comes back in rax / x0; -4095..-1 means -errno.
+    const STDOUT = 1;
+    #[x86] {
+        const SYS_READ = 0;
+        const SYS_WRITE = 1;
+        const SYS_FCNTL = 72;
+        const SYS_GETPID = 39;
+        const SYS_GETTID = 186;
+        const SYS_EXIT_GROUP = 231;
+    }
+    #[arm] {
+        const SYS_READ = 63;
+        const SYS_WRITE = 64;
+        const SYS_FCNTL = 25;
+        const SYS_GETPID = 172;
+        const SYS_GETTID = 178;
+        const SYS_EXIT_GROUP = 94;
+    }
+
+    const EBADF = 9;
+    const EAGAIN = 11;
+
+    // exit_group ends every thread of the program, like C's exit()
+    fn exit(code: u64) {
+        syscall(SYS_EXIT_GROUP, code);
+        loop { }
+    }
+
+    fn write(fd: u64, buf: *u8, len: u64) -> i64 {
+        return syscall(SYS_WRITE, fd, buf, len);
+    }
+
+    fn getpid() -> u64 {
+        return syscall(SYS_GETPID);
+    }
+
+    fn thread_id() -> u64 {
+        return syscall(SYS_GETTID);
     }
 }

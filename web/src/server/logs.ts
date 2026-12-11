@@ -1,6 +1,6 @@
 import "server-only";
 import { record } from "./activity";
-import { OREDB_BIN, runToEnd, withStore } from "./run";
+import { jobToEnd } from "./engine";
 
 export type LogRow = { time: number; labels: Record<string, string>; msg: string; fields: Record<string, string | number | boolean> };
 export type ScanStats = {
@@ -27,7 +27,7 @@ export async function searchLogs(
   for (const l of q.labels) { if (!kv.test(l)) throw new Error(`label filters look like service=api (got ${l})`); args.push("--label", l); }
   for (const f of q.fields) { if (!kv.test(f)) throw new Error(`field filters look like status=500 (got ${f})`); args.push("--field", f); }
   for (const w of q.words) { if (!w.trim()) continue; args.push("--word", w.trim()); }
-  const out = await withStore(orgId, (dir) => runToEnd(OREDB_BIN, [...args, "--dir", dir], { timeoutMs: 60_000 }));
+  const out = await jobToEnd({ tool: "oredb", args: [...args, "--dir", "{store}"], store: orgId, timeoutMs: 60_000, maxLines: 1_000_000 });
   if (out.code !== 0) throw new Error(out.stderr.trim() || "search failed");
   const rows: LogRow[] = [];
   let stats: ScanStats | null = null;
@@ -44,7 +44,7 @@ export async function searchLogs(
 }
 
 export async function storeStats(orgId: string) {
-  const out = await withStore(orgId, (dir) => runToEnd(OREDB_BIN, ["store", "stats", "--json", "--dir", dir], { timeoutMs: 30_000 }));
+  const out = await jobToEnd({ tool: "oredb", args: ["store", "stats", "--json", "--dir", "{store}"], store: orgId, timeoutMs: 30_000 });
   if (out.code !== 0) throw new Error(out.stderr.trim());
   return JSON.parse(out.stdout) as {
     parts: number; rows_in_parts: number; memtable_rows: number; streams: number; part_bytes: number; bloom_bytes: number; min_time: number | null; max_time: number | null;
@@ -52,14 +52,14 @@ export async function storeStats(orgId: string) {
 }
 
 export async function ingestLines(orgId: string, body: string) {
-  const out = await withStore(orgId, (dir) => runToEnd(OREDB_BIN, ["store", "ingest", "--dir", dir], { input: body, timeoutMs: 120_000 }));
+  const out = await jobToEnd({ tool: "oredb", args: ["store", "ingest", "--dir", "{store}"], store: orgId, input: body, timeoutMs: 120_000 });
   if (out.code !== 0) throw new Error(out.stderr.replace(/^oredb: /, "").trim());
   return JSON.parse(out.stdout) as { ingested: number };
 }
 
 export async function retain(orgId: string, days: number) {
   // drops whole parts whose newest event is older than the window
-  const out = await withStore(orgId, (dir) => runToEnd(OREDB_BIN, ["store", "retain", "--dir", dir, "--older-than", `${Math.max(1, Math.floor(days))}d`], { timeoutMs: 600_000 }));
+  const out = await jobToEnd({ tool: "oredb", args: ["store", "retain", "--dir", "{store}", "--older-than", `${Math.max(1, Math.floor(days))}d`], store: orgId, timeoutMs: 600_000 });
   if (out.code !== 0) throw new Error(out.stderr.trim());
   return JSON.parse(out.stdout) as { parts_dropped: number };
 }

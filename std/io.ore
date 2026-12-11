@@ -52,7 +52,7 @@ import once "os.ore";
     }
 }
 
-#[macos] {
+#[hosted] {
     fn putc(c: u8) {
         let b: [u8; 1];          // on this thread's stack: safe to call from many threads
         [b] = c;
@@ -69,7 +69,7 @@ import once "os.ore";
     }
 }
 
-// Write n raw bytes (no zero terminator needed): one write() on macOS,
+// Write n raw bytes (no zero terminator needed): one write() on macOS/Linux,
 // byte by byte to the UART on bare metal.
 #[bare] {
     fn write_bytes(p: *u8, n: u64) {
@@ -82,7 +82,7 @@ import once "os.ore";
         }
     }
 }
-#[macos] {
+#[hosted] {
     // write() may take only part of the bytes (pipes, non-blocking files):
     // keep going until everything is out
     fn write_bytes(p: *u8, n: u64) {

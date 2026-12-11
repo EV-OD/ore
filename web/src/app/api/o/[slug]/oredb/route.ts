@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { Forbidden, requirePerm } from "@/server/session";
 import { getConnection, oredbConn, password } from "@/server/connections";
 import { record } from "@/server/activity";
-import { OREDB_BIN, cleanEnv, runToEnd, sseProcess } from "@/server/run";
+import { jobToEnd, sseJob } from "@/server/engine";
 
 /**
  * oredb from the browser console.
@@ -18,7 +18,7 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/o/[slug]/ore
   try {
     if (cmd === "explain") {
       const org = await requirePerm(slug, "logs", "read");
-      const r = await runToEnd(OREDB_BIN, ["assay", "explain", "-"], { input: q.get("q") ?? "", timeoutMs: 5000 });
+      const r = await jobToEnd({ tool: "oredb", args: ["assay", "explain", "-"], input: q.get("q") ?? "", timeoutMs: 5000 });
       void org;
       return NextResponse.json(r.code === 0 ? { plan: r.stdout } : { error: r.stderr.trim() });
     }
@@ -47,12 +47,10 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/o/[slug]/ore
     const seconds = Math.min(Number(q.get("seconds") ?? 120) || 120, 900);
     const pw = password(conn);
     const text = `oredb ${cmd} ${args.slice(3).join(" ")}`.trim();
-    return sseProcess(req, OREDB_BIN, args, {
-      env: cleanEnv(pw ? { PGPASSWORD: pw } : {}),
-      timeoutMs: seconds * 1000,
+    return sseJob(req, { tool: "oredb", args, env: pw ? { PGPASSWORD: pw } : {}, timeoutMs: seconds * 1000 }, {
       prelude: [`${text}  on ${conn.name} (stops after ${seconds}s or when you press Stop)`],
-      onDone: (d, lines) =>
-        void record({ organizationId: org.org.id, userId: org.session.user.id, kind: "oredb", connectionId: conn.id, text, ok: d.code === 0 || d.timedOut || d.signal === "SIGKILL", rows: lines, ms: d.ms }),
+      onDone: (d) =>
+        void record({ organizationId: org.org.id, userId: org.session.user.id, kind: "oredb", connectionId: conn.id, text, ok: d.code === 0 || d.timedOut || d.signal === "SIGKILL", rows: d.lines, ms: d.ms }),
     });
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: e instanceof Forbidden ? 403 : 400 });

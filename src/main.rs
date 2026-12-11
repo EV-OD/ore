@@ -27,13 +27,15 @@ TARGETS:
     x86         bare-metal x86-64, boots in qemu-system-x86_64   (default)
     arm         bare-metal AArch64, boots in qemu-system-aarch64
     arm-macos   a native macOS arm64 program (syscalls, threads)
+    x86-linux   a native Linux x86-64 program (syscalls, threads, libc)
+    arm-linux   a native Linux AArch64 program
 
 OPTIONS:
     -t, --target <T>         target (see above)
     -I <dir>                 extra directory to search for imports
     -o <dir>                 output directory for build/run (default: ore-out/<name>-<target>)
     --timeout <secs>         run: stop the program after this long (0 = never;
-                             default: 10 for QEMU targets, none for arm-macos)
+                             default: 10 for QEMU targets, none for macOS/Linux)
 
 The program's `fn main() -> u64` return value becomes the process exit code.
 ";
@@ -101,7 +103,7 @@ fn parse_args() -> Result<Opts, String> {
             "-h" | "--help" => return Err(String::new()),
             "-t" | "--target" => {
                 let v = val("--target")?;
-                plat = Platform::parse(&v).ok_or(format!("unknown target `{v}` (use x86, arm or arm-macos)"))?;
+                plat = Platform::parse(&v).ok_or(format!("unknown target `{v}` (use x86, arm, arm-macos, x86-linux or arm-linux)"))?;
             }
             "-I" => includes.push(PathBuf::from(val("-I")?)),
             "-o" => out = Some(PathBuf::from(val("-o")?)),
@@ -115,7 +117,7 @@ fn parse_args() -> Result<Opts, String> {
     let file = file.ok_or("missing input file")?;
     // QEMU guests can hang forever, so they get a safety net; a native macOS
     // program (often an interactive window) runs until it exits
-    let timeout = timeout.unwrap_or(if plat.os == Os::MacOs { 0 } else { 10 });
+    let timeout = timeout.unwrap_or(if plat.os != Os::Bare { 0 } else { 10 });
     Ok(Opts { cmd, file, plat, includes, out, timeout })
 }
 
@@ -231,6 +233,46 @@ fn build(o: &Opts) -> Result<PathBuf, String> {
         return Ok(exe);
     }
 
+    if o.plat.os == Os::Linux {
+        // a normal Linux program: assemble and link with the system C compiler
+        // (gcc or clang), against libc and pthreads. Not position-independent:
+        // jump tables hold absolute addresses.
+        let host = match std::env::consts::ARCH {
+            "x86_64" => Some(Arch::X86_64),
+            "aarch64" => Some(Arch::Aarch64),
+            _ => None,
+        };
+        let cc = match std::env::var("ORE_CC") {
+            Ok(c) => c,
+            Err(_) if std::env::consts::OS != "linux" || host != Some(o.plat.arch) => {
+                return Err(format!(
+                    "building for {} needs a Linux {} machine (or set ORE_CC to a cross compiler, e.g. \
+                     ORE_CC=\"zig cc -target {}-linux-gnu\"); `orec asm` works anywhere",
+                    o.plat.short(),
+                    if o.plat.arch == Arch::X86_64 { "x86-64" } else { "AArch64" },
+                    if o.plat.arch == Arch::X86_64 { "x86_64" } else { "aarch64" },
+                ))
+            }
+            Err(_) => find_tool("ORE_CC", &["cc", "gcc", "clang"])?.to_string_lossy().to_string(),
+        };
+        let mut words = cc.split_whitespace();
+        let prog = words.next().ok_or("ORE_CC is empty")?.to_string();
+        let pre: Vec<String> = words.map(String::from).collect();
+        let prog_s = dir.join(format!("{stem}.s"));
+        std::fs::write(&prog_s, &asm).map_err(|e| format!("cannot write {}: {e}", prog_s.display()))?;
+        let obj = dir.join(format!("{stem}.o"));
+        let exe = dir.join(&stem);
+        sh(Command::new(&prog).args(&pre).arg("-c").arg(&prog_s).arg("-o").arg(&obj))?;
+        let mut link_args: Vec<String> = Vec::new();
+        for line in asm.lines() {
+            if let Some(rest) = line.trim().strip_prefix("# link: ").or(line.trim().strip_prefix("// link: ")) {
+                link_args.extend(rest.split('\x1f').map(String::from));
+            }
+        }
+        sh(Command::new(&prog).args(&pre).arg("-no-pie").arg(&obj).args(&link_args).arg("-lpthread").arg("-o").arg(&exe))?;
+        return Ok(exe);
+    }
+
     let (boot, link) = match o.plat.arch {
         Arch::X86_64 => (include_str!("../runtime/x86_64/boot.s"), include_str!("../runtime/x86_64/link.ld")),
         Arch::Aarch64 => (include_str!("../runtime/aarch64/boot.s"), include_str!("../runtime/aarch64/link.ld")),
@@ -289,7 +331,7 @@ fn stop_gracefully(child: &mut std::process::Child) {
 
 fn run(o: &Opts, img: &Path) -> Result<i32, String> {
     let mut cmd = match o.plat.arch {
-        _ if o.plat.os == Os::MacOs => Command::new(img),
+        _ if o.plat.os != Os::Bare => Command::new(img),
         Arch::X86_64 => {
             let mut c = Command::new("qemu-system-x86_64");
             c.arg("-kernel").arg(img).args([
@@ -325,7 +367,15 @@ fn run(o: &Opts, img: &Path) -> Result<i32, String> {
     };
     let raw = status.code().unwrap_or(-1);
     Ok(match o.plat.arch {
-        _ if o.plat.os == Os::MacOs => raw,
+        _ if o.plat.os != Os::Bare => match status.code() {
+            Some(c) => c,
+            None => {
+                use std::os::unix::process::ExitStatusExt;
+                let sig = status.signal().unwrap_or(0);
+                eprintln!("orec: program killed by signal {sig}");
+                128 + sig
+            }
+        },
         // isa-debug-exit: QEMU exits with (code << 1) | 1
         Arch::X86_64 if raw % 2 == 1 => (raw - 1) / 2,
         Arch::X86_64 => {

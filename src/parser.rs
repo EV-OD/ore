@@ -147,9 +147,9 @@ impl Parser {
     fn attr(&mut self) -> R<bool> {
         self.expect(Tok::Hash)?;
         self.expect(Tok::LBracket)?;
-        let name = self.ident("a target name (x86, arm, bare, macos, hosted)")?;
+        let name = self.ident("a target name (x86, arm, bare, macos, linux, hosted)")?;
         let Some(m) = self.plat.matches_attr(&name) else {
-            return self.err(format!("unknown target `{name}` (use x86, arm, bare, macos or hosted)"));
+            return self.err(format!("unknown target `{name}` (use x86, arm, bare, macos, linux or hosted)"));
         };
         self.expect(Tok::RBracket)?;
         Ok(m)
@@ -603,7 +603,7 @@ impl Parser {
                         self.next();
                         match self.plat.matches_attr(&a) {
                             Some(m) => m,
-                            None => return self.err(format!("unknown target `{a}` (use x86, arm, bare, macos or hosted)")),
+                            None => return self.err(format!("unknown target `{a}` (use x86, arm, bare, macos, linux or hosted)")),
                         }
                     }
                     _ => true,

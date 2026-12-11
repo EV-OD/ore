@@ -8,7 +8,6 @@
  */
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { execFileSync } from "node:child_process";
 
 for (const line of readFileSync(".env.local", "utf8").split("\n")) {
   const m = line.match(/^([A-Z_]+)=(.*)$/);
@@ -20,7 +19,7 @@ async function main() {
   const { db, pool } = await import("@/lib/db");
   const { user, environment, connection, organization } = await import("@/lib/db/schema");
   const { seal } = await import("@/server/crypto");
-  const { orgDir, OREDB_BIN } = await import("@/server/run");
+  const { jobToEnd } = await import("@/server/engine");
   const { eq } = await import("drizzle-orm");
 
   const pw = () => randomBytes(9).toString("base64url");
@@ -48,8 +47,8 @@ async function main() {
       { organizationId: org.id, environmentId: env.id, name: "pg16 primary", host: "127.0.0.1", port: 54321, database: "oredb", username: "oredb", passwordEnc: seal("oredb"), sslmode: "disable", readOnly: true, createdBy: ada },
       { organizationId: org.id, environmentId: env.id, name: "pg16 standby", host: "127.0.0.1", port: 54322, database: "oredb", username: "oredb", passwordEnc: seal("oredb"), sslmode: "disable", replication: true, readOnly: true, createdBy: ada },
     ]);
-    const dir = await orgDir(org.id, "logs");
-    execFileSync(OREDB_BIN, ["store", "gen", "--dir", dir, "--rows", "200000", "--hours", "6", "--streams", "40"], { stdio: "inherit" });
+    const r = await jobToEnd({ tool: "oredb", args: ["store", "gen", "--dir", "{store}", "--rows", "200000", "--hours", "6", "--streams", "40"], store: org.id, timeoutMs: 600_000 });
+    process.stdout.write(r.stdout + r.stderr);
   }
 
   if (accounts.length) {
