@@ -16,13 +16,15 @@ TARGETS:
     x86         bare-metal x86-64, boots in qemu-system-x86_64   (default)
     arm         bare-metal AArch64, boots in qemu-system-aarch64
     arm-macos   a native macOS arm64 program (syscalls, threads)
+    x86-linux   a native Linux x86-64 program (syscalls, threads, libc)
+    arm-linux   a native Linux AArch64 program
 
 OPTIONS:
     -t, --target <T>         target (see above)
     -I <dir>                 extra directory to search for imports
     -o <dir>                 output directory for build/run (default: ore-out/<name>-<target>)
     --timeout <secs>         run: stop the program after this long (0 = never;
-                             default: 10 for QEMU targets, none for arm-macos)
+                             default: 10 for QEMU targets, none for macOS/Linux)
 
 The program's `fn main() -> u64` return value becomes the process exit code.
 ```
@@ -44,10 +46,10 @@ The program's `fn main() -> u64` return value becomes the process exit code.
 
 | Option | Meaning |
 |---|---|
-| `-t`, `--target` | `x86` (default), `arm` or `arm-macos`. Anything else is an error: ``unknown target `x` (use x86, arm or arm-macos)``. |
+| `-t`, `--target` | `x86` (default), `arm`, `arm-macos`, `x86-linux` or `arm-linux`. Anything else is an error. |
 | `-I dir` | Search `dir` for imports, after the importing file's folder. Can be repeated. |
 | `-o dir` | Where `build` and `run` write their files. Default: `ore-out/<name>-<target>`. |
-| `--timeout secs` | For `run`: stop the program after this many seconds. `0` means never. Default: 10 on QEMU targets, no limit on `arm-macos`. If given twice, the last one wins. |
+| `--timeout secs` | For `run`: stop the program after this many seconds. `0` means never. Default: 10 on QEMU targets, no limit on macOS and Linux targets. If given twice, the last one wins. |
 
 For `examples/hello.ore --target x86`, the output folder holds
 `boot.s`, `boot.o`, `hello.s`, `hello.o`, `link.ld`, `hello.elf` and

@@ -60,18 +60,20 @@ About 0.7 seconds after you stop typing, Ore Hub compiles the entry file
 for the selected target with `orec asm` and turns its `error:` and
 `warning:` lines into red and yellow squiggles. The **Problems** tab lists
 them with `file:line`; click one to jump there. With nothing to report it
-says, for example, `No problems: main.ore compiles for arm-macos.`
+says, for example, `No problems: main.ore compiles for x86-linux.`
 
 `orec` stops at the first error, so you see one error at a time. Warnings,
 such as reading a parameter after a call, appear alongside.
 
 ## Run
 
-Choose a target in the toolbar:
+Choose a target in the toolbar. The list shows what the Ore engine machine
+can build; the first is the default:
 
 | Target | Runs as |
 |---|---|
-| macOS arm64 (native) | `arm-macos`, the default: a native program on the server |
+| Linux x86-64 (native) | `x86-linux`: a native program on a Linux x86-64 engine |
+| macOS arm64 (native) | `arm-macos`: a native program on a Mac engine |
 | AArch64 bare metal (QEMU) | `arm`: a kernel in `qemu-system-aarch64` |
 | x86-64 bare metal (QEMU) | `x86`: a kernel in `qemu-system-x86_64` |
 
@@ -82,15 +84,21 @@ Choose a target in the toolbar:
 
 ### The sandbox
 
-Programs run on the Ore Hub server, so Ore Hub restricts them:
+Programs run on the Ore engine machine, so the engine restricts them:
 
+- On Linux, `orec` runs under [bubblewrap](https://github.com/containers/bubblewrap):
+  a read-only view of the system, a private `/tmp`, an empty `/home`, the
+  engine's data hidden, no network, its own process tree, and no
+  capabilities. `prlimit` caps processes, file size and CPU time.
+  On Ubuntu 24.04 bubblewrap needs an AppArmor profile that allows it user
+  namespaces (see [Install](/docs/hub/install)).
 - On macOS, `orec` runs under `sandbox-exec` with a profile that denies
   network access (Unix sockets are allowed), allows writes only to the
   build directory and the system temp folders, and denies reading Ore
   Hub's own folder.
 - `orec` stops the program after **10 seconds** (`--timeout 10`), and Ore
   Hub kills the whole run, including the build, after **30 seconds**.
-- On a server without `sandbox-exec`, Run is refused unless the operator
+- On an engine without either, Run is refused unless the operator
   sets `ORE_RUN_UNSANDBOXED=1`.
 
 Interactive programs (`std/ui.ore`, `std/gui.ore`) can't take keyboard

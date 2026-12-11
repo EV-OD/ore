@@ -145,3 +145,55 @@ there (password at least 8 characters) becomes the super admin. After that,
 | `pnpm build` / `pnpm start` | `next build` / `next start` |
 | `pnpm typecheck` | `tsc --noEmit` |
 | `pnpm lint` | `eslint` |
+
+## Production: website and engine on two machines
+
+Ore Hub splits into two parts:
+
+- **the website**: the Next.js app and its PostgreSQL database;
+- **the Ore engine**: a small service that runs every `orec` and `oredb`
+  job (Ore builds and runs, log searches, ingest, WAL streams) and keeps
+  each organization's log store.
+
+Without `ENGINE_URL`, the website runs jobs itself, which is how
+development works. With `ENGINE_URL` and `ENGINE_TOKEN` set, it sends them
+to the engine over a private network. The engine answers only requests
+carrying the same token, so listen on a private address such as a
+WireGuard interface.
+
+`web/deploy/` has a setup script for each machine (Ubuntu 24.04):
+
+```bash
+# engine machine: needs Rust (rustup), build-essential, clang, lld, llvm,
+# bubblewrap, qemu-system-x86, qemu-system-arm and Node.js 18+
+ENGINE_LISTEN=10.99.0.1:7700 ENGINE_TOKEN=... bash setup-engine.sh
+
+# website machine: needs Node.js 20+, pnpm and PostgreSQL 16
+ENGINE_URL=http://10.99.0.1:7700 ENGINE_TOKEN=... \
+PUBLIC_URL=https://ore.example.com ADMIN_EMAIL=admin@example.com bash setup-hub.sh
+```
+
+`setup-hub.sh` generates the database password and the auth and encryption
+keys into `/etc/ore-hub/env` (readable by root only). It builds the app and
+starts it as the `ore-hub` systemd service on port 3000. It then creates
+the first super admin and writes its password to
+`/etc/ore-hub/first-admin.txt`, so nobody else can claim the empty site
+through `/setup`.
+
+On Ubuntu 24.04, unprivileged programs may not create user namespaces, and
+bubblewrap needs them. Allow bubblewrap alone:
+
+```bash
+sudo tee /etc/apparmor.d/bwrap <<'P'
+abi <abi/4.0>,
+include <tunables/global>
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+P
+sudo apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
+Put the website behind HTTPS, for example with a Cloudflare tunnel to port
+3000, and set `PUBLIC_URL` to that address.

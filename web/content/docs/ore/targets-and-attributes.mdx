@@ -10,16 +10,18 @@ description: Target blocks, inline assembly, intrinsics, interrupts, and what ea
 #[arm] { fn putc(c: u8) { u32[0x0900_0000] = c; } } // memory-mapped I/O
 #[bare]   { }      // QEMU kernels (x86 and arm)
 #[macos]  { }      // the macOS target
+#[linux]  { }      // the Linux targets
 #[hosted] { }      // any OS target
 ```
 
 | Attribute | Code inside is compiled for |
 |---|---|
 | `#[x86]` | x86-64 |
-| `#[arm]` | AArch64: both `arm` and `arm-macos` |
+| `#[arm]` | AArch64: `arm`, `arm-macos` and `arm-linux` |
 | `#[bare]` | the bare-metal targets, `x86` and `arm` |
 | `#[macos]` | `arm-macos` |
-| `#[hosted]` | any OS target (today, `arm-macos`) |
+| `#[linux]` | `x86-linux` and `arm-linux` |
+| `#[hosted]` | any OS target: `arm-macos`, `x86-linux`, `arm-linux` |
 
 Both branches are always **parsed**, so a typo in the ARM branch is caught
 when you build for x86 too.
@@ -113,6 +115,27 @@ The stubs are `runtime/<arch>/boot.s` with linker scripts `runtime/<arch>/link.l
 - A small `_main` trampoline gives the C runtime its entry point.
 - The program is linked with `xcrun clang` against libSystem.
 
+### Linux: `x86-linux` and `arm-linux`
+
+A normal Linux process (ELF), so Ore runs on an ordinary Linux server or VM,
+not only on bare metal:
+
+- `syscall(n, ...)` traps straight into the kernel: `syscall` on x86-64
+  (number in `rax`, arguments in `rdi rsi rdx r10 r8 r9`), `svc #0` on
+  AArch64 (number in `x8`). The result is negative `errno` on failure.
+  The two CPUs number system calls differently; `std/os.ore` has both tables.
+- The program is linked with the system C compiler (`cc`) against libc and
+  pthreads, without PIE. libc's start code calls Ore's `main`, and its
+  return value becomes the exit code.
+- `extern fn` calls C functions. On x86-64 Ore aligns the stack to 16 bytes
+  around each C call, as C expects.
+- `link "-lfoo";` adds linker arguments, as on macOS.
+- `std/thread.ore` uses pthreads, so threads run on every core.
+
+Build on a Linux machine of the same CPU, or point `ORE_CC` at a cross
+compiler (`ORE_CC="zig cc -target x86_64-linux-gnu"`). `orec asm` works
+anywhere.
+
 Interrupt handlers, `vectors`, `irq_on`, `wait`, port I/O and `msr` are
-compile errors on macOS, because the CPU would trap them in user mode. Wrap
+compile errors on macOS and Linux, because the CPU would trap them in user mode. Wrap
 that kind of code in `#[bare] { }`.
