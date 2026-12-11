@@ -41,11 +41,11 @@ chown -R orehub:orehub $APP
 
 # --- build (1 GB RAM: swap does the rest)
 cd $APP/web
-sudo -u orehub bash -c 'set -a; . /dev/stdin; set +a; pnpm install --frozen-lockfile --config.confirmModulesPurge=false && NODE_OPTIONS=--max-old-space-size=2560 pnpm build && pnpm db:push' < /etc/ore-hub/env
+sudo -u orehub bash -c 'while IFS= read -r l; do [ -n "$l" ] && export "$l"; done; pnpm install --frozen-lockfile --config.confirmModulesPurge=false && NODE_OPTIONS=--max-old-space-size=2560 pnpm build && pnpm db:push' < /etc/ore-hub/env
 cp -r public .next/standalone/ 2>/dev/null || true
 cp -r .next/static .next/standalone/.next/
 # the first super admin (only if there is no user yet); its password goes to a root-only file
-sudo -u orehub bash -c 'set -a; . /dev/stdin; set +a; cd $0 && pnpm exec tsx --conditions=react-server scripts/create-admin.ts "${ADMIN_EMAIL:-admin@example.com}"' $APP/web < /etc/ore-hub/env > /etc/ore-hub/first-admin.txt || true
+sudo -u orehub bash -c 'while IFS= read -r l; do [ -n "$l" ] && export "$l"; done; cd "$0" && pnpm exec tsx --conditions=react-server scripts/create-admin.ts "$1"' $APP/web "${ADMIN_EMAIL:-admin@example.com}" < /etc/ore-hub/env > /etc/ore-hub/first-admin.txt || true
 chmod 600 /etc/ore-hub/first-admin.txt
 
 cat > /etc/systemd/system/ore-hub.service <<UNIT
