@@ -34,6 +34,7 @@ fi
 sed -i "s|^ENGINE_URL=.*|ENGINE_URL=$ENGINE_URL|; s|^ENGINE_TOKEN=.*|ENGINE_TOKEN=$ENGINE_TOKEN|; s|^BETTER_AUTH_URL=.*|BETTER_AUTH_URL=$PUBLIC_URL|" /etc/ore-hub/env
 
 # --- code
+git config --global --add safe.directory $APP 2>/dev/null || true
 if [ -d $APP/.git ]; then git -C $APP fetch -q origin $BRANCH && git -C $APP checkout -q -B $BRANCH origin/$BRANCH
 else git clone -q -b $BRANCH https://github.com/EV-OD/ore.git $APP; fi
 chown -R orehub:orehub $APP

@@ -8,6 +8,7 @@ BRANCH=${BRANCH:-main}
 APP=/opt/ore
 id oreengine >/dev/null 2>&1 || useradd --system --home /var/lib/ore-engine --create-home --shell /usr/sbin/nologin oreengine
 
+git config --global --add safe.directory $APP 2>/dev/null || true
 if [ -d $APP/.git ]; then git -C $APP fetch -q origin $BRANCH && git -C $APP checkout -q -B $BRANCH origin/$BRANCH
 else git clone -q -b $BRANCH https://github.com/EV-OD/ore.git $APP; fi
 
