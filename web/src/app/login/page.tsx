@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
 import { Logo } from "@/components/logo";
 import { getSession } from "@/server/session";
 import { needsSetup } from "@/server/actions/setup";
@@ -8,6 +9,7 @@ import { LoginForm } from "./login-form";
 export const metadata = { title: "Sign in" };
 
 export default async function LoginPage(props: PageProps<"/login">) {
+  await connection();
   if (await needsSetup()) redirect("/setup");
   if (await getSession()) redirect("/app");
   const sp = await props.searchParams;
