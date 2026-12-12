@@ -1,0 +1,52 @@
+# Ore Hub for local testing (OrbStack or Docker Desktop):
+#   docker compose -f hub/compose.yaml up --build
+#   open http://localhost:8080, create the super admin, then add a connection:
+#     host pg-standby, port 5432, database shop, user oredb, password oredb,
+#     sslmode disable, Replication on  (pg-primary takes writes)
+# Same split as production: the Hub calls the engine over HTTP with a token.
+name: ore-hub
+
+x-image: &image
+  image: ore-hub:dev
+  build: { context: .., dockerfile: hub/Dockerfile }
+
+services:
+  hub:
+    <<: *image
+    command: ["orehub", "serve"]
+    environment:
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+      CONNECTION_KEY: ${CONNECTION_KEY:-dGVzdC1rZXktb25seS1mb3ItbG9jYWwtZG9ja2VyISE=}
+      ENGINE_URL: http://engine:7700
+      ENGINE_TOKEN: ${ENGINE_TOKEN:-local-docker-engine-token}
+    ports: ["8080:3000"]
+    volumes: [hub-data:/var/lib/ore/data]
+    depends_on: [engine]
+
+  engine:
+    <<: *image
+    command: ["orehub", "engine"]
+    environment:
+      ENGINE_LISTEN: 0.0.0.0:7700
+      ENGINE_TOKEN: ${ENGINE_TOKEN:-local-docker-engine-token}
+    volumes: [engine-data:/var/lib/ore/data]
+    # bubblewrap needs user namespaces, which Docker's default profiles block
+    security_opt: [seccomp=unconfined, apparmor=unconfined, systempaths=unconfined]
+
+  pg-primary:
+    image: postgres:16
+    environment: { POSTGRES_USER: oredb, POSTGRES_PASSWORD: oredb, POSTGRES_DB: shop }
+    command: ["postgres", "-c", "wal_level=replica", "-c", "max_wal_senders=10", "-c", "hot_standby=on"]
+    volumes: [./dev/primary-hba.sh:/docker-entrypoint-initdb.d/00-hba.sh:ro, ./dev/primary-init.sql:/docker-entrypoint-initdb.d/10-shop.sql:ro, pg-primary:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "oredb", "-d", "shop"], interval: 2s, retries: 30 }
+
+  pg-standby:
+    image: postgres:16
+    environment: { PGPASSWORD: oredb }
+    user: postgres
+    entrypoint: ["bash", "/standby.sh"]
+    volumes: [./dev/standby.sh:/standby.sh:ro, pg-standby:/var/lib/postgresql/data]
+    depends_on: { pg-primary: { condition: service_healthy } }
+
+volumes: { hub-data: {}, engine-data: {}, pg-primary: {}, pg-standby: {} }

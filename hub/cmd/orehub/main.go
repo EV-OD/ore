@@ -3,7 +3,7 @@
 //
 //	orehub serve          the Hub on $HOSTNAME:$PORT (default 127.0.0.1:3000)
 //	orehub engine         the engine on $ENGINE_LISTEN for a Hub on another machine
-//	orehub create-admin --email E [--name N]   make a super admin, print its password
+//	orehub create-admin --email E [--name N] [--if-none]   make a super admin, print its password
 //	orehub import-pg      copy the old Next.js Hub's PostgreSQL data ($DATABASE_URL) into SQLite
 //
 // Settings come from the environment (an EnvironmentFile under systemd):
@@ -148,10 +148,17 @@ func createAdmin(args []string) error {
 	fs := flag.NewFlagSet("create-admin", flag.ExitOnError)
 	email := fs.String("email", "", "email")
 	name := fs.String("name", "", "name")
+	ifNone := fs.Bool("if-none", false, "only when there is no account yet (first install)")
 	_ = fs.Parse(args)
 	db, err := openDB()
 	if err != nil {
 		return err
+	}
+	if *ifNone {
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM user").Scan(&n); err != nil || n > 0 {
+			return err
+		}
 	}
 	pw, err := hub.CreateAdmin(db, *name, *email)
 	if err != nil {

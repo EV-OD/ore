@@ -1,0 +1,9 @@
+/target
+/oredb/target
+**/node_modules
+**/.next
+**/.data
+web/dist
+hub/ui/public/monaco
+hub/orehub
+.git
