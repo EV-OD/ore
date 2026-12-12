@@ -193,4 +193,3 @@ func ImportPG(ctx context.Context, db *DB, url string, out io.Writer) error {
 	}
 	return tx.Commit()
 }
-

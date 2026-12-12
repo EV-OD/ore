@@ -468,11 +468,11 @@ func (s *Server) CaptureLoop(ctx context.Context) {
 const maxRows = 2000
 
 type sqlResult struct {
-	Command   string    `json:"command"`
-	RowCount  int64     `json:"rowCount"`
-	Fields    []field   `json:"fields"`
-	Rows      [][]any   `json:"rows"`
-	Truncated bool      `json:"truncated"`
+	Command   string  `json:"command"`
+	RowCount  int64   `json:"rowCount"`
+	Fields    []field `json:"fields"`
+	Rows      [][]any `json:"rows"`
+	Truncated bool    `json:"truncated"`
 }
 
 type field struct {

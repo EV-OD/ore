@@ -410,4 +410,3 @@ func (l *limiter) allow(key string) bool {
 	l.hits[key] = append(keep, now)
 	return true
 }
-
