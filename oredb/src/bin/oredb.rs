@@ -6,6 +6,11 @@
 //!   oredb mirror --conn "..." --table public.orders [--table ...]
 //!       keep tables mirrored from the standby and print every change
 //!
+//!   oredb capture --conn "..." --table public.orders [--table ...] --dir D [--snapshot]
+//!       like mirror, but store every committed change as an event in the store at D
+//!       (labels source=pg db table op; fields key lsn xid new.<col> old.<col> changed).
+//!       Prints one JSON line per stored batch: {"stored": n, "total": n, "lsn": "X/Y", "commit_time": ns}
+//!
 //!   oredb assay explain '<query>' | -
 //!       parse an Assay query (or script; - reads stdin) and show its plan
 //!
@@ -50,6 +55,14 @@ fn run() -> Result<(), String> {
                 return Err("mirror needs at least one --table schema.name".into());
             }
             mirror(&conn, &tables)
+        }
+        Some("capture") => {
+            let tables = all_args(&args, "--table");
+            if tables.is_empty() {
+                return Err("capture needs at least one --table schema.name".into());
+            }
+            let dir = arg(&args, "--dir").ok_or("capture needs --dir <store folder>")?;
+            capture(&conn, &tables, &dir, args.iter().any(|a| a == "--snapshot"))
         }
         _ => Err("usage: oredb wal-dump [--conn ...] [--start X/Y] [--limit N]\n       oredb mirror [--conn ...] --table public.orders [--table ...]\n       oredb assay explain '<query>' | -\n       oredb store gen|stats|scan|compact --dir D ...".into()),
     }
@@ -163,6 +176,28 @@ fn mirror(conn: &str, tables: &[String]) -> Result<(), String> {
             }
         }
     }
+}
+
+fn capture(conn: &str, tables: &[String], dir: &str, snapshot: bool) -> Result<(), String> {
+    use oredb::store::{Options, Store};
+    let db = oredb::repl::ConnInfo::parse(conn)?.dbname;
+    let names: Vec<&str> = tables.iter().map(String::as_str).collect();
+    // open the store first: a store that is busy should fail before the table copy
+    let store = Store::open(dir, Options::default()).map_err(|e| e.0)?;
+    let mut m = oredb::Mirror::open(conn, &names)?;
+    for t in &names {
+        eprintln!("{t}: {} rows, columns {:?}", m.rows(t).map_or(0, |r| r.len()), m.columns(t).unwrap_or_default());
+    }
+    eprintln!("capturing changes from {} into {dir}", m.start_lsn());
+    let opts = oredb::capture::Options { snapshot, ..Default::default() };
+    let r = oredb::capture::run(&mut m, &db, &names, &store, &opts, || true, |p| {
+        println!(
+            "{}",
+            serde_json::json!({ "stored": p.batch, "total": p.total, "lsn": p.lsn.to_string(), "commit_time": p.commit_time })
+        );
+    });
+    store.close().map_err(|e| e.0)?;
+    r.map(|_| ())
 }
 
 fn print_record(rec: &wal::DecodedRecord, fmt: &dyn wal::WalFormat) {

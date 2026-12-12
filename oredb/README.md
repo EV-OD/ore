@@ -74,6 +74,40 @@ while let Some(change) = m.next(Duration::from_secs(1))? { /* change.op, change.
 
 From Ore: `examples/pgmirror.ore` in the Ore repo.
 
+### Capture changes into the event store
+
+`oredb capture` follows tables like `mirror`, but stores every committed
+change as an event in an [event store](#event-store-phase-2), so row changes
+can be searched like logs:
+
+```bash
+./target/release/oredb capture --table public.orders --dir ./changes --snapshot
+./target/release/oredb store scan --dir ./changes --since 1h --label op=update --field new.status=refunded
+```
+
+```
+1797050777954389000 {db=oredb,op=update,source=pg,table=public.orders} UPDATE public.orders [1] (1, paid, NULL) -> (1, refunded, late)  key=1 lsn=0/709DE22 xid=8663 changed=status,note new.id=1 new.status=refunded new.note=late old.id=1 old.status=paid
+
+1 matching rows in 0.000s
+```
+
+| | |
+|---|---|
+| time | the transaction's commit time, from its commit record |
+| labels | `source=pg`, `db`, `table`, `op` = `insert`, `update`, `delete`, `snapshot` or `start` |
+| msg | the line `oredb mirror` prints |
+| fields | `key`, `lsn`, `xid`, `new.<column>`, `old.<column>` (as text; NULLs left out), and `changed` (the changed columns) on updates |
+
+`--snapshot` first stores every existing row as `op=snapshot`. Each run
+stores one `op=start` event with the LSN it started from. Changes are
+stored in batches (up to 1,000 changes or 500 ms), and each batch prints a
+JSON line: `{"stored": 2, "total": 2, "lsn": "0/709DF5E", "commit_time": ...}`.
+Rolled-back transactions and savepoints leave nothing.
+
+Changes made while no capture is running are **not** recorded: a run
+always starts from a fresh copy of the tables at the current WAL position.
+Use `--snapshot` on each start to keep a baseline.
+
 ## Tests
 
 ```bash

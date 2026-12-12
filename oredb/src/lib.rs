@@ -5,12 +5,14 @@
 //! committed transaction touched, and re-reads just those pages from the
 //! standby with SQL (Postgres itself decodes rows, TOAST and types).
 //!
+//!   capture committed row changes -> events in the event store
 //!   ffi     C interface for Ore (std/pgmirror.ore)
 //!   mirror  the change capture: committed pages -> re-read -> row changes
 //!   repl    physical replication client (START_REPLICATION PHYSICAL)
 //!   wal     PostgreSQL 16 WAL decoding (pages, records, transactions)
 
 pub mod assay;
+pub mod capture;
 pub mod ffi;
 pub mod lsn;
 pub mod mirror;

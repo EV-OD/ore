@@ -145,3 +145,83 @@ fn mirror_matches_primary_under_random_workload() {
     check_equal(&m, &mut p, "public.live_b", true);
     assert!(m.rows("public.live_a").unwrap().contains_key("100000"), "the early transaction's row is missing");
 }
+
+/// `capture`: committed changes land in the event store with commit times,
+/// rolled-back work leaves nothing, and a snapshot records the starting rows.
+#[test]
+fn capture_stores_committed_changes() {
+    use oredb::store::{Filter, Options, Store, Value};
+    let Ok(mut p) = Client::connect(&conn(false), NoTls) else {
+        eprintln!("SKIPPED: test cluster not running (testenv/pg.sh up)");
+        return;
+    };
+    p.batch_execute(
+        "DROP TABLE IF EXISTS live_cap;
+         CREATE TABLE live_cap (id int PRIMARY KEY, status text, note text);
+         INSERT INTO live_cap VALUES (1, 'paid', NULL), (2, 'paid', 'gift'), (3, 'shipped', NULL);",
+    )
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("oredb-capture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Store::open(&dir, Options::default()).unwrap();
+    let mut m = Mirror::open(&conn(true), &["public.live_cap"]).unwrap();
+
+    let before: i64 = p.query_one("SELECT (extract(epoch FROM now()) * 1e9)::int8", &[]).unwrap().get(0);
+    p.batch_execute(
+        "BEGIN; INSERT INTO live_cap VALUES (4, 'paid', 'new'); UPDATE live_cap SET status = 'refunded', note = 'late' WHERE id = 1; COMMIT;
+         BEGIN; DELETE FROM live_cap WHERE id = 3; ROLLBACK;
+         DELETE FROM live_cap WHERE id = 2;
+         BEGIN; SAVEPOINT s; UPDATE live_cap SET note = 'undone' WHERE id = 4; ROLLBACK TO s; COMMIT;",
+    )
+    .unwrap();
+    let after: i64 = p.query_one("SELECT (extract(epoch FROM now()) * 1e9)::int8", &[]).unwrap().get(0);
+
+    // stop once the delete of row 2 (the last real change) has been stored
+    let opts = oredb::capture::Options { snapshot: true, batch_wait: Duration::from_millis(100), ..Default::default() };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let stored = std::cell::Cell::new(0u64);
+    oredb::capture::run(&mut m, "oredb", &["public.live_cap"], &store, &opts, || stored.get() < 3 && Instant::now() < deadline, |pr| {
+        stored.set(pr.total)
+    })
+    .unwrap();
+    assert_eq!(stored.get(), 3, "insert, update and delete stored");
+    // nothing more should arrive: the rolled-back delete and the undone savepoint
+    assert!(m.next(Duration::from_secs(2)).unwrap().is_none(), "rolled-back work produced a change");
+
+    // (op, msg, time, fields)
+    type Got = (String, String, i64, Vec<(String, Value)>);
+    let mut got: Vec<Got> = Vec::new();
+    store
+        .scan(&Filter { labels: vec![("table".into(), "public.live_cap".into())], ..Default::default() }, |labels, row| {
+            let op = labels.iter().find(|(k, _)| k == "op").unwrap().1.clone();
+            got.push((op, row.msg.clone(), row.time, row.fields.clone()));
+            true
+        })
+        .unwrap();
+    got.sort_by(|a, b| a.1.cmp(&b.1));
+    let msgs: Vec<_> = got.iter().map(|(op, msg, ..)| format!("{op}: {msg}")).collect();
+    assert_eq!(
+        msgs,
+        [
+            "delete: DELETE public.live_cap [2] (2, paid, gift)",
+            "insert: INSERT public.live_cap [4] (4, paid, new)",
+            "snapshot: SNAPSHOT public.live_cap [1] (1, paid, NULL)",
+            "snapshot: SNAPSHOT public.live_cap [2] (2, paid, gift)",
+            "snapshot: SNAPSHOT public.live_cap [3] (3, shipped, NULL)",
+            "update: UPDATE public.live_cap [1] (1, paid, NULL) -> (1, refunded, late)",
+        ]
+    );
+    for (op, msg, time, fields) in &got {
+        if op != "snapshot" {
+            assert!(*time >= before - 1_000_000 && *time <= after + 1_000_000, "{msg}: commit time {time} outside [{before}, {after}]");
+        }
+        if op == "update" {
+            assert!(fields.contains(&("changed".into(), Value::Str("status,note".into()))), "{fields:?}");
+        }
+    }
+    // insert and update came from one transaction: same xid and commit time
+    let xid = |op: &str| got.iter().find(|g| g.0 == op).map(|g| (g.2, g.3.iter().find(|f| f.0 == "xid").cloned()));
+    assert_eq!(xid("insert"), xid("update"));
+    store.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

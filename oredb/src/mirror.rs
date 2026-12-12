@@ -54,6 +54,8 @@ pub struct Change {
     /// end of the commit record that produced this change
     pub lsn: Lsn,
     pub xid: u32,
+    /// commit time, nanoseconds since the Unix epoch
+    pub commit_time: i64,
     pub table: String,
     pub op: Op,
     /// primary key columns joined with '\u{1f}' (or the ctid if there is no primary key)
@@ -83,6 +85,8 @@ enum WalEvent {
     Commit {
         end_lsn: Lsn,
         xid: u32,
+        /// nanoseconds since the Unix epoch
+        time: i64,
         pages: Vec<(RelFileLocator, u32)>,
         /// a relation file was created or dropped in our database
         files_changed: bool,
@@ -206,6 +210,7 @@ impl Table {
         let change = |op, key: &String, old: Option<Row>, new: Option<Row>| Change {
             lsn,
             xid,
+            commit_time: 0, // set by Mirror::next from the commit record
             table: self.name.clone(),
             op,
             key: key.clone(),
@@ -353,8 +358,11 @@ impl Mirror {
             }
             let left = deadline.saturating_duration_since(Instant::now());
             match self.events.recv_timeout(left) {
-                Ok(WalEvent::Commit { end_lsn, xid, pages, files_changed, started_before_us }) => {
-                    let changes = self.on_commit(end_lsn, xid, pages, files_changed, started_before_us)?;
+                Ok(WalEvent::Commit { end_lsn, xid, time, pages, files_changed, started_before_us }) => {
+                    let mut changes = self.on_commit(end_lsn, xid, pages, files_changed, started_before_us)?;
+                    for c in &mut changes {
+                        c.commit_time = time;
+                    }
                     self.pending.extend(changes);
                 }
                 Ok(WalEvent::Error(e)) => return Err(e),
@@ -484,6 +492,7 @@ fn follow_wal(info: &ConnInfo, start: Lsn, db: u32, running_at_start: HashSet<u3
                                         let event = WalEvent::Commit {
                                             end_lsn: rec.end_lsn,
                                             xid: x.xid,
+                                            time: x.unix_ns(),
                                             pages,
                                             files_changed,
                                             started_before_us: running_at_start.contains(&x.xid),

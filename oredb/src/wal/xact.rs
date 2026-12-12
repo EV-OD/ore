@@ -31,6 +31,18 @@ pub struct XactRecord {
     pub dropped_rels: Vec<RelFileLocator>,
     /// the database, when the record says (XACT_XINFO_HAS_DBINFO)
     pub db: Option<u32>,
+    /// commit/abort time: microseconds since 2000-01-01 UTC (0 for PREPARE)
+    pub time: i64,
+}
+
+/// microseconds between the Unix epoch and PostgreSQL's (2000-01-01)
+const PG_EPOCH_US: i64 = 946_684_800_000_000;
+
+impl XactRecord {
+    /// the commit/abort time as nanoseconds since the Unix epoch
+    pub fn unix_ns(&self) -> i64 {
+        (self.time + PG_EPOCH_US).saturating_mul(1000)
+    }
 }
 
 fn take(data: &mut &[u8], n: usize, what: &str) -> Result<(), String> {
@@ -54,18 +66,18 @@ pub fn parse_xact(rec: &DecodedRecord, fmt: &dyn WalFormat) -> Result<Option<Xac
     };
     if kind == XactKind::Prepare {
         // xl_xact_prepare carries its own layout; the record's xid is the prepared xact
-        return Ok(Some(XactRecord { kind, xid: rec.xid, subxacts: Vec::new(), dropped_rels: Vec::new(), db: None }));
+        return Ok(Some(XactRecord { kind, xid: rec.xid, subxacts: Vec::new(), dropped_rels: Vec::new(), db: None, time: 0 }));
     }
 
     let mut data: &[u8] = &rec.main_data;
     take(&mut data, 8, "xact_time")?;
-    data.advance(8); // TimestampTz xact_time
+    let time = data.get_i64_le(); // TimestampTz xact_time
     let mut xinfo: u32 = 0;
     if info & XLOG_XACT_HAS_INFO != 0 {
         take(&mut data, 4, "xinfo")?;
         xinfo = data.get_u32_le();
     }
-    let mut out = XactRecord { kind, xid: rec.xid, subxacts: Vec::new(), dropped_rels: Vec::new(), db: None };
+    let mut out = XactRecord { kind, xid: rec.xid, subxacts: Vec::new(), dropped_rels: Vec::new(), db: None, time };
     if xinfo & XACT_XINFO_HAS_DBINFO != 0 {
         take(&mut data, 8, "dbinfo")?;
         out.db = Some(data.get_u32_le());
