@@ -50,8 +50,10 @@ asuser 'pnpm db:push'
 cp -r public .next/standalone/ 2>/dev/null || true
 cp -r .next/static .next/standalone/.next/
 # the first super admin (only if there is no user yet); its password goes to a root-only file
-sudo -u orehub bash -c 'while IFS= read -r l; do [ -n "$l" ] && export "$l"; done; cd "$0" && pnpm exec tsx --conditions=react-server scripts/create-admin.ts "$1"' $APP/web "${ADMIN_EMAIL:-admin@example.com}" < /etc/ore-hub/env > /etc/ore-hub/first-admin.txt || true
-chmod 600 /etc/ore-hub/first-admin.txt
+sudo -u orehub bash -c 'while IFS= read -r l; do [ -n "$l" ] && export "$l"; done; cd "$0" && pnpm exec tsx --conditions=react-server scripts/create-admin.ts "$1"' $APP/web "${ADMIN_EMAIL:-admin@example.com}" < /etc/ore-hub/env > /etc/ore-hub/first-admin.new || true
+chmod 600 /etc/ore-hub/first-admin.new
+# keep the earlier file when no admin was created this time
+if [ -s /etc/ore-hub/first-admin.new ]; then mv /etc/ore-hub/first-admin.new /etc/ore-hub/first-admin.txt; else rm -f /etc/ore-hub/first-admin.new; fi
 
 cat > /etc/systemd/system/ore-hub.service <<UNIT
 [Unit]
