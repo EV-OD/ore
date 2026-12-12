@@ -32,7 +32,7 @@ RUN --mount=type=cache,target=/src/target --mount=type=cache,target=/src/oredb/t
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap util-linux ca-certificates gcc libc6-dev && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --home /var/lib/ore --create-home ore
+    && useradd --system --home /var/lib/ore --create-home ore && install -d -o ore -g ore /var/lib/ore/data
 # ORE_HOME layout: std/, examples/, target/release/orec, oredb/target/release/oredb
 COPY std /opt/ore/std
 COPY examples /opt/ore/examples
