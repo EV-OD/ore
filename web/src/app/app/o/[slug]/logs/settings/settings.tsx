@@ -42,7 +42,7 @@ EOF`;
               }}
             >
               <Input name="name" placeholder="api servers" required aria-label="Key name" />
-              <Button disabled={pending}>
+              <Button type="submit" disabled={pending}>
                 <KeyRound /> Create key
               </Button>
             </form>
@@ -93,7 +93,7 @@ EOF`;
             >
               <Input value={days} onChange={(e) => setDays(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="30" className="w-24" aria-label="Days" />
               <span className="text-sm text-muted-foreground">days</span>
-              <Button variant="outline" disabled={pending}>Save retention</Button>
+              <Button type="submit" variant="outline" disabled={pending}>Save retention</Button>
             </form>
           </section>
         )}

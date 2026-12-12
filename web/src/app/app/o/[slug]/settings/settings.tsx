@@ -26,7 +26,7 @@ export function OrgSettings({ slug, name, id, superadmin }: { slug: string; name
           <Input id="org-name" value={v} onChange={(e) => setV(e.target.value)} required />
           <p className="text-xs text-muted-foreground">The address stays /app/o/{slug}.</p>
         </div>
-        <Button disabled={pending || v === name}>Save name</Button>
+        <Button type="submit" disabled={pending || v === name}>Save name</Button>
       </form>
       {superadmin && (
         <section className="rounded-lg border border-destructive/30 p-5">

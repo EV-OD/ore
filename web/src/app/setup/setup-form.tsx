@@ -23,7 +23,7 @@ export function SetupForm() {
         <p className="text-xs text-muted-foreground">At least 8 characters.</p>
       </div>
       {state?.error && <p className="text-sm text-destructive">{state.error}</p>}
-      <Button className="h-9 w-full" disabled={pending}>{pending ? "Creating…" : "Create super admin"}</Button>
+      <Button type="submit" className="h-9 w-full" disabled={pending}>{pending ? "Creating…" : "Create super admin"}</Button>
     </form>
   );
 }

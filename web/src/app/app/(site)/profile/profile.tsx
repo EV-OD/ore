@@ -53,7 +53,7 @@ export function Profile({ user, currentSession }: { user: { name: string; email:
             <p className="text-sm">{user.email}</p>
             <p className="text-xs text-muted-foreground">A super admin can change your email.</p>
           </div>
-          <Button disabled={name === user.name}>Save name</Button>
+          <Button type="submit" disabled={name === user.name}>Save name</Button>
         </form>
       </section>
 
@@ -81,7 +81,7 @@ export function Profile({ user, currentSession }: { user: { name: string; email:
           <label className="flex items-center gap-2 text-sm">
             <Checkbox checked={revokeOthers} onCheckedChange={(c) => setRevokeOthers(!!c)} /> Sign out my other devices
           </label>
-          <Button>Change password</Button>
+          <Button type="submit">Change password</Button>
         </form>
       </section>
 

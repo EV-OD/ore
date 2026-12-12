@@ -141,7 +141,7 @@ function UserDialog({ open, onClose, onCreate, pending }: { open: boolean; onClo
             <Checkbox checked={sa} onCheckedChange={(c) => setSa(!!c)} className="mt-0.5" />
             <span>Super admin <span className="block text-xs text-muted-foreground">Can manage every user and organization.</span></span>
           </label>
-          <DialogFooter><Button disabled={pending}>Create user</Button></DialogFooter>
+          <DialogFooter><Button type="submit" disabled={pending}>Create user</Button></DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
@@ -181,7 +181,7 @@ function OrgDialog({ open, onClose, users, onCreate, pending }: { open: boolean;
               {users.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.email})</option>)}
             </select>
           </div>
-          <DialogFooter><Button disabled={pending}>Create organization</Button></DialogFooter>
+          <DialogFooter><Button type="submit" disabled={pending}>Create organization</Button></DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
