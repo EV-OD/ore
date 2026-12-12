@@ -8,6 +8,7 @@ import { requirePerm } from "../session";
 import { seal } from "../crypto";
 import { getConnection, pgClient } from "../connections";
 import { attempt } from "./util";
+import { syncCaptures } from "../capture";
 
 const Env = z.object({ name: z.string().trim().min(1).max(60), description: z.string().trim().max(300).optional() });
 
@@ -68,6 +69,8 @@ export async function saveConnection(slug: string, input: ConnInput, id?: string
     } else {
       await db.insert(connection).values({ ...values, organizationId: ctx.org.id, createdBy: ctx.session.user.id });
     }
+    // a new password, host or table list restarts its capture
+    if (id) await syncCaptures().catch(() => {});
     revalidatePath(`/app/o/${slug}`, "layout");
     return {};
   });
@@ -77,6 +80,7 @@ export async function deleteConnection(slug: string, id: string) {
   return attempt(async () => {
     const ctx = await requirePerm(slug, "connection", "delete");
     await db.delete(connection).where(and(eq(connection.id, id), eq(connection.organizationId, ctx.org.id)));
+    await syncCaptures().catch(() => {});
     revalidatePath(`/app/o/${slug}`, "layout");
     return {};
   });
@@ -91,7 +95,7 @@ export async function testConnection(slug: string, input: ConnInput | null, id?:
     if (input) {
       const v = Conn.parse(input);
       const saved = id ? await getConnection(ctx.org.id, id) : null;
-      row = { ...v, id: id ?? "new", organizationId: ctx.org.id, passwordEnc: saved?.passwordEnc ?? null, createdBy: null, createdAt: new Date() };
+      row = { ...v, id: id ?? "new", organizationId: ctx.org.id, passwordEnc: saved?.passwordEnc ?? null, captureTables: null, captureSnapshot: false, createdBy: null, createdAt: new Date() };
       pw = v.password || undefined;
       if (!pw && saved?.passwordEnc) pw = undefined;
     } else row = await getConnection(ctx.org.id, id!);
@@ -105,5 +109,48 @@ export async function testConnection(slug: string, input: ConnInput | null, id?:
     } finally {
       await c.end();
     }
+  });
+}
+
+const Capture = z.object({
+  tables: z
+    .array(z.string().trim().regex(/^[A-Za-z_][A-Za-z0-9_$]*\.[A-Za-z_][A-Za-z0-9_$]*$/, "Tables look like schema.table, for example public.orders"))
+    .max(50),
+  snapshot: z.boolean(),
+});
+
+/**
+ * Turn change capture on (with tables) or off (no tables) for a connection.
+ * Checks the tables exist and the user may stream WAL before saving.
+ */
+export async function setCapture(slug: string, id: string, input: z.input<typeof Capture>) {
+  return attempt(async () => {
+    const ctx = await requirePerm(slug, "connection", "update");
+    const v = Capture.parse(input);
+    const tables = [...new Set(v.tables)];
+    const conn = await getConnection(ctx.org.id, id);
+    if (tables.length) {
+      if (!conn.replication) throw new Error("Turn on Replication for this connection first: capture streams WAL from it.");
+      const c = pgClient(conn);
+      await c.connect();
+      try {
+        const r = await c.query("select rolreplication or rolsuper as ok from pg_roles where rolname = current_user");
+        if (!r.rows[0]?.ok) throw new Error(`${conn.username} needs the REPLICATION attribute (ALTER ROLE ${conn.username} REPLICATION).`);
+        for (const t of tables) {
+          const x = await c.query("select to_regclass($1) is not null as found, has_table_privilege(to_regclass($1), 'select') as can", [t]).catch(() => null);
+          if (!x?.rows[0]?.found) throw new Error(`Table ${t} doesn't exist in ${conn.database}.`);
+          if (!x.rows[0].can) throw new Error(`${conn.username} can't read ${t} (GRANT SELECT ON ${t} TO ${conn.username}).`);
+        }
+      } finally {
+        await c.end();
+      }
+    }
+    await db
+      .update(connection)
+      .set({ captureTables: tables.length ? tables.join(",") : null, captureSnapshot: v.snapshot })
+      .where(and(eq(connection.id, id), eq(connection.organizationId, ctx.org.id)));
+    await syncCaptures();
+    revalidatePath(`/app/o/${slug}/environments`);
+    return {};
   });
 }

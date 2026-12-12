@@ -18,7 +18,7 @@
 
 use crate::lsn::Lsn;
 use crate::mirror::{Change, Mirror, Op, Row};
-use crate::store::{now_ns, Event, Store, Value};
+use crate::store::{now_ns, Event, Value};
 use std::time::{Duration, Instant};
 
 /// Longest message kept; the full row is in the fields anyway.
@@ -145,13 +145,34 @@ impl Default for Options {
     }
 }
 
-/// Follow `mirror` and store its changes until `keep_going` returns false or
-/// an error happens. `db` is the database name for the `db` label.
+/// One event as a JSON line in the form `oredb store ingest` reads.
+pub fn event_json(e: &Event) -> String {
+    let labels: serde_json::Map<String, serde_json::Value> = e.stream.iter().map(|(k, v)| (k.clone(), v.clone().into())).collect();
+    let fields: serde_json::Map<String, serde_json::Value> = e
+        .fields
+        .iter()
+        .map(|(k, v)| {
+            let v = match v {
+                Value::Str(s) => s.clone().into(),
+                Value::Int(i) => (*i).into(),
+                Value::Float(f) => (*f).into(),
+                Value::Bool(b) => (*b).into(),
+            };
+            (k.clone(), v)
+        })
+        .collect();
+    serde_json::json!({ "time": e.time, "labels": labels, "msg": e.msg, "fields": fields }).to_string()
+}
+
+/// Follow `mirror` and hand its changes to `sink` in batches until
+/// `keep_going` returns false or an error happens. `sink` must make the
+/// events durable before it returns (the store's insert does). `db` is the
+/// database name for the `db` label.
 pub fn run(
     mirror: &mut Mirror,
     db: &str,
     tables: &[&str],
-    store: &Store,
+    mut sink: impl FnMut(&[Event]) -> Result<(), String>,
     opts: &Options,
     mut keep_going: impl FnMut() -> bool,
     mut on_progress: impl FnMut(Progress),
@@ -165,13 +186,13 @@ pub fn run(
             for (key, row) in mirror.rows(t).into_iter().flatten() {
                 first.push(snapshot_event(db, t, &cols, key, row, start, now));
                 if first.len() >= 10_000 {
-                    store.insert(&first).map_err(|e| e.0)?;
+                    sink(&first)?;
                     first.clear();
                 }
             }
         }
     }
-    store.insert(&first).map_err(|e| e.0)?;
+    sink(&first)?;
     let mut total = 0u64;
     let mut last = Progress { batch: 0, total: 0, lsn: start, commit_time: 0 };
 
@@ -191,7 +212,7 @@ pub fn run(
         }
         let due = oldest.is_some_and(|t| t.elapsed() >= opts.batch_wait);
         if !batch.is_empty() && (batch.len() >= opts.batch_size || due) {
-            store.insert(&batch).map_err(|e| e.0)?;
+            sink(&batch)?;
             total += batch.len() as u64;
             last.batch = batch.len();
             last.total = total;
@@ -200,7 +221,7 @@ pub fn run(
             oldest = None;
         }
     }
-    store.insert(&batch).map_err(|e| e.0)?;
+    sink(&batch)?;
     Ok(total + batch.len() as u64)
 }
 
@@ -235,6 +256,11 @@ mod tests {
         assert_eq!(field(&e, "old.note"), None, "NULLs are left out");
         assert_eq!(field(&e, "xid"), Some(&Value::Int(750)));
         assert_eq!(field(&e, "lsn"), Some(&Value::Str("0/30A0B92".into())));
+        let j: serde_json::Value = serde_json::from_str(&event_json(&e)).unwrap();
+        assert_eq!(j["time"].as_i64(), Some(1_765_500_000_123_456_000), "nanoseconds kept exactly");
+        assert_eq!(j["labels"]["op"], "update");
+        assert_eq!(j["fields"]["xid"], 750);
+        assert_eq!(j["fields"]["new.status"], "refunded");
     }
 
     #[test]

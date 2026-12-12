@@ -37,6 +37,10 @@ export const connection = pgTable(
     /** a standby (or primary) that accepts replication connections, for oredb */
     replication: boolean("replication").notNull().default(false),
     readOnly: boolean("read_only").notNull().default(true),
+    /** change capture into the org's log store: schema.table names, comma-separated; null = off */
+    captureTables: text("capture_tables"),
+    /** store every row as op=snapshot each time capture starts */
+    captureSnapshot: boolean("capture_snapshot").notNull().default(false),
     createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
     createdAt: created(),
   },

@@ -1,5 +1,6 @@
 import "server-only";
 import { engineInfo, runJob, type Job, type JobDone, type JobEvent } from "@/engine/core";
+import { captureStatus, setCaptures, type CaptureSpec, type CaptureStatus } from "@/engine/capture";
 
 /**
  * The website's door to the Ore engine. With ENGINE_URL set, jobs go to the
@@ -9,7 +10,7 @@ import { engineInfo, runJob, type Job, type JobDone, type JobEvent } from "@/eng
 const URL_ = process.env.ENGINE_URL;
 const TOKEN = process.env.ENGINE_TOKEN ?? "";
 
-export type { Job, JobDone, JobEvent };
+export type { Job, JobDone, JobEvent, CaptureSpec, CaptureStatus };
 
 async function remote(job: Job, emit: (e: JobEvent) => void, signal?: AbortSignal): Promise<JobDone> {
   let res: Response;
@@ -117,4 +118,26 @@ export async function getEngineInfo(): Promise<ReturnType<typeof engineInfo>> {
   } catch {
     return { host: "unreachable", targets: ["x86-linux", "x86", "arm"], defaultTarget: "x86-linux", sandbox: "unavailable" };
   }
+}
+
+/** Hand the engine the full list of change captures; returns their status. */
+export async function engineSetCaptures(specs: CaptureSpec[]): Promise<CaptureStatus[]> {
+  if (!URL_) return setCaptures(specs);
+  const r = await fetch(`${URL_}/captures`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify(specs),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const v = await r.json();
+  if (!r.ok) throw new Error(v.error ?? `The Ore engine refused the captures (${r.status}).`);
+  return v;
+}
+
+/** Status of the captures the engine runs. */
+export async function engineCaptureStatus(): Promise<CaptureStatus[]> {
+  if (!URL_) return captureStatus();
+  const r = await fetch(`${URL_}/captures`, { headers: { Authorization: `Bearer ${TOKEN}` }, signal: AbortSignal.timeout(5000) });
+  if (!r.ok) throw new Error(`The Ore engine is not reachable (${r.status}).`);
+  return r.json();
 }

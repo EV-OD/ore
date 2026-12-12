@@ -46,6 +46,8 @@ export function publicConnection(c: ConnRow, canEdit: boolean) {
     replication: c.replication,
     readOnly: c.readOnly,
     hasPassword: !!c.passwordEnc,
+    captureTables: c.captureTables ? c.captureTables.split(",") : [],
+    captureSnapshot: c.captureSnapshot,
     ...(canEdit ? { host: c.host, port: c.port, username: c.username, sslmode: c.sslmode } : {}),
   };
 }

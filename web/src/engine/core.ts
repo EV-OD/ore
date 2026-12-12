@@ -45,7 +45,7 @@ export type JobEvent =
 
 export const ORE_HOME = process.env.ORE_HOME ?? path.resolve(process.cwd(), "..");
 const DATA = process.env.HUB_DATA ?? path.resolve(process.cwd(), ".data");
-const BIN = {
+export const BIN = {
   orec: process.env.OREC_BIN ?? path.join(ORE_HOME, "target/release/orec"),
   oredb: process.env.OREDB_BIN ?? path.join(ORE_HOME, "oredb/target/release/oredb"),
 };
@@ -65,9 +65,9 @@ export function engineInfo() {
 }
 
 const safeFile = (p: string) => /^[A-Za-z0-9_\-./]+\.(ore|oml)$/.test(p) && !p.split("/").includes("..") && !p.startsWith("/");
-const safeId = (s: string) => /^[A-Za-z0-9_-]{1,64}$/.test(s);
+export const safeId = (s: string) => /^[A-Za-z0-9_-]{1,64}$/.test(s);
 
-function cleanEnv(extra: Record<string, string> = {}) {
+export function cleanEnv(extra: Record<string, string> = {}) {
   const env: Record<string, string> = {};
   for (const k of ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER"]) if (process.env[k]) env[k] = process.env[k]!;
   env.ORE_HOME = ORE_HOME;

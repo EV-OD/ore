@@ -6,10 +6,12 @@
 //!   oredb mirror --conn "..." --table public.orders [--table ...]
 //!       keep tables mirrored from the standby and print every change
 //!
-//!   oredb capture --conn "..." --table public.orders [--table ...] --dir D [--snapshot]
-//!       like mirror, but store every committed change as an event in the store at D
+//!   oredb capture --conn "..." --table public.orders [--table ...] (--dir D | --json) [--snapshot]
+//!       like mirror, but turn every committed change into an event
 //!       (labels source=pg db table op; fields key lsn xid new.<col> old.<col> changed).
-//!       Prints one JSON line per stored batch: {"stored": n, "total": n, "lsn": "X/Y", "commit_time": ns}
+//!       --dir D stores them and prints one JSON line per batch:
+//!         {"stored": n, "total": n, "lsn": "X/Y", "commit_time": ns}
+//!       --json prints the events as JSON lines (the input of `store ingest`) instead
 //!
 //!   oredb assay explain '<query>' | -
 //!       parse an Assay query (or script; - reads stdin) and show its plan
@@ -61,8 +63,12 @@ fn run() -> Result<(), String> {
             if tables.is_empty() {
                 return Err("capture needs at least one --table schema.name".into());
             }
-            let dir = arg(&args, "--dir").ok_or("capture needs --dir <store folder>")?;
-            capture(&conn, &tables, &dir, args.iter().any(|a| a == "--snapshot"))
+            let dir = arg(&args, "--dir");
+            let json = args.iter().any(|a| a == "--json");
+            if dir.is_some() == json {
+                return Err("capture needs either --dir <store folder> or --json".into());
+            }
+            capture(&conn, &tables, dir.as_deref(), args.iter().any(|a| a == "--snapshot"))
         }
         _ => Err("usage: oredb wal-dump [--conn ...] [--start X/Y] [--limit N]\n       oredb mirror [--conn ...] --table public.orders [--table ...]\n       oredb assay explain '<query>' | -\n       oredb store gen|stats|scan|compact --dir D ...".into()),
     }
@@ -178,25 +184,49 @@ fn mirror(conn: &str, tables: &[String]) -> Result<(), String> {
     }
 }
 
-fn capture(conn: &str, tables: &[String], dir: &str, snapshot: bool) -> Result<(), String> {
+fn capture(conn: &str, tables: &[String], dir: Option<&str>, snapshot: bool) -> Result<(), String> {
     use oredb::store::{Options, Store};
+    use std::io::Write as _;
     let db = oredb::repl::ConnInfo::parse(conn)?.dbname;
     let names: Vec<&str> = tables.iter().map(String::as_str).collect();
     // open the store first: a store that is busy should fail before the table copy
-    let store = Store::open(dir, Options::default()).map_err(|e| e.0)?;
+    let store = match dir {
+        Some(d) => Some(Store::open(d, Options::default()).map_err(|e| e.0)?),
+        None => None,
+    };
     let mut m = oredb::Mirror::open(conn, &names)?;
     for t in &names {
         eprintln!("{t}: {} rows, columns {:?}", m.rows(t).map_or(0, |r| r.len()), m.columns(t).unwrap_or_default());
     }
-    eprintln!("capturing changes from {} into {dir}", m.start_lsn());
+    eprintln!("capturing changes from {}{}", m.start_lsn(), dir.map(|d| format!(" into {d}")).unwrap_or_default());
     let opts = oredb::capture::Options { snapshot, ..Default::default() };
-    let r = oredb::capture::run(&mut m, &db, &names, &store, &opts, || true, |p| {
-        println!(
-            "{}",
-            serde_json::json!({ "stored": p.batch, "total": p.total, "lsn": p.lsn.to_string(), "commit_time": p.commit_time })
-        );
-    });
-    store.close().map_err(|e| e.0)?;
+    let out = std::io::stdout();
+    let r = match &store {
+        Some(s) => oredb::capture::run(&mut m, &db, &names, |ev| s.insert(ev).map_err(|e| e.0), &opts, || true, |p| {
+            println!(
+                "{}",
+                serde_json::json!({ "stored": p.batch, "total": p.total, "lsn": p.lsn.to_string(), "commit_time": p.commit_time })
+            );
+        }),
+        None => oredb::capture::run(
+            &mut m,
+            &db,
+            &names,
+            |ev| {
+                let mut o = out.lock();
+                for e in ev {
+                    writeln!(o, "{}", oredb::capture::event_json(e)).map_err(|e| e.to_string())?;
+                }
+                o.flush().map_err(|e| e.to_string())
+            },
+            &opts,
+            || true,
+            |_| {},
+        ),
+    };
+    if let Some(s) = store {
+        s.close().map_err(|e| e.0)?;
+    }
     r.map(|_| ())
 }
 
@@ -499,6 +529,8 @@ fn json_event(line: &str, now: i64) -> Result<oredb::store::Event, String> {
     };
     let time = match o.remove("time").or_else(|| o.remove("timestamp")).or_else(|| o.remove("ts")) {
         None | Some(J::Null) => now,
+        // nanoseconds as an exact integer (a float would round them)
+        Some(J::Number(n)) if n.as_i64().is_some_and(|i| i >= 100_000_000_000_000_000) => n.as_i64().unwrap(),
         Some(J::Number(n)) => {
             let x = n.as_f64().ok_or("bad time")?;
             // guess the unit from the size: s, ms, µs or ns since the epoch
@@ -599,5 +631,8 @@ mod cli_tests {
         assert_eq!(e.stream, vec![("app".to_string(), "api".to_string())]);
         assert_eq!(e.fields.len(), 2);
         assert!(super::json_event("[1]", 0).is_err());
+        // nanoseconds stay exact (an f64 would round the last digits)
+        let e = super::json_event(r#"{"time": 1797050777954389123}"#, 0).unwrap();
+        assert_eq!(e.time, 1_797_050_777_954_389_123);
     }
 }

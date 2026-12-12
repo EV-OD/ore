@@ -180,7 +180,7 @@ fn capture_stores_committed_changes() {
     let opts = oredb::capture::Options { snapshot: true, batch_wait: Duration::from_millis(100), ..Default::default() };
     let deadline = Instant::now() + Duration::from_secs(30);
     let stored = std::cell::Cell::new(0u64);
-    oredb::capture::run(&mut m, "oredb", &["public.live_cap"], &store, &opts, || stored.get() < 3 && Instant::now() < deadline, |pr| {
+    oredb::capture::run(&mut m, "oredb", &["public.live_cap"], |ev| store.insert(ev).map_err(|e| e.0), &opts, || stored.get() < 3 && Instant::now() < deadline, |pr| {
         stored.set(pr.total)
     })
     .unwrap();

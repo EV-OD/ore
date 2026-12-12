@@ -1,8 +1,9 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
-import { Plug, Plus, Radio, ShieldCheck, Trash2, Pencil, SquareTerminal } from "lucide-react";
+import { History, Plug, Plus, Radio, ShieldCheck, Trash2, Pencil, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -10,16 +11,30 @@ import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ConfirmButton, Empty, selectClass, useAction } from "@/components/app/kit";
-import { createEnvironment, deleteConnection, deleteEnvironment, saveConnection, testConnection, type ConnInput } from "@/server/actions/env";
+import { createEnvironment, deleteConnection, deleteEnvironment, saveConnection, setCapture, testConnection, type ConnInput } from "@/server/actions/env";
+import type { CaptureStatus } from "@/engine/capture";
+import { ago, num } from "@/lib/format";
+import { Textarea } from "@/components/ui/textarea";
 import type { PublicConnection } from "@/server/connections";
 
 type Env = { id: string; name: string; description: string | null };
 type Can = { envCreate: boolean; envDelete: boolean; connCreate: boolean; connUpdate: boolean; connDelete: boolean; connUse: boolean };
 
-export function Environments({ slug, envs, conns, can }: { slug: string; envs: Env[]; conns: PublicConnection[]; can: Can }) {
+export function Environments({
+  slug, envs, conns, can, capture, canSearchLogs,
+}: { slug: string; envs: Env[]; conns: PublicConnection[]; can: Can; capture: Record<string, CaptureStatus>; canSearchLogs: boolean }) {
   const { run, pending } = useAction();
+  const router = useRouter();
   const [newEnv, setNewEnv] = useState(false);
   const [editing, setEditing] = useState<{ envId: string; conn?: PublicConnection } | null>(null);
+  const [capturing, setCapturing] = useState<PublicConnection | null>(null);
+  // capture status comes from the engine: refresh it while any capture is on
+  const anyCapture = conns.some((c) => c.captureTables.length);
+  useEffect(() => {
+    if (!anyCapture) return;
+    const t = setInterval(() => router.refresh(), 10_000);
+    return () => clearInterval(t);
+  }, [anyCapture, router]);
   const test = (id: string) =>
     run(() => testConnection(slug, null, id), undefined, (r) =>
       toast.success(`Connected in ${r.ms} ms`, { description: `${r.version}${r.standby ? ", standby" : ""}, wal_level=${r.walLevel}` }),
@@ -77,6 +92,7 @@ export function Environments({ slug, envs, conns, can }: { slug: string; envs: E
                       <p className="truncate font-mono text-xs text-muted-foreground">
                         {"host" in c ? `${c.username}@${c.host}:${c.port}/${c.database}` : `database ${c.database}`}
                       </p>
+                      {c.captureTables.length > 0 && <CaptureLine slug={slug} conn={c} status={capture[c.id]} canSearchLogs={canSearchLogs} />}
                     </div>
                     <div className="flex gap-1.5">
                       {c.readOnly ? <Badge variant="secondary"><ShieldCheck /> read-only</Badge> : <Badge variant="outline">read-write</Badge>}
@@ -90,6 +106,11 @@ export function Environments({ slug, envs, conns, can }: { slug: string; envs: E
                             <SquareTerminal /> Console
                           </Button>
                         </>
+                      )}
+                      {can.connUpdate && c.replication && (
+                        <Button variant="ghost" size="sm" onClick={() => setCapturing(c)}>
+                          <History /> Capture
+                        </Button>
                       )}
                       {can.connUpdate && (
                         <Button variant="ghost" size="sm" onClick={() => setEditing({ envId: e.id, conn: c })}>
@@ -115,6 +136,7 @@ export function Environments({ slug, envs, conns, can }: { slug: string; envs: E
         );
       })}
       <EnvDialog open={newEnv} onClose={() => setNewEnv(false)} slug={slug} />
+      {capturing && <CaptureDialog key={capturing.id} slug={slug} conn={capturing} onClose={() => setCapturing(null)} />}
       {editing && <ConnDialog key={editing.conn?.id ?? editing.envId} slug={slug} envs={envs} init={editing} onClose={() => setEditing(null)} />}
     </div>
   );
@@ -249,5 +271,87 @@ function Toggle({ checked, onChange, title, text }: { checked: boolean; onChange
         <span className="block text-xs text-muted-foreground">{text}</span>
       </span>
     </label>
+  );
+}
+
+/** One line under a capturing connection: what the engine reports. */
+function CaptureLine({ slug, conn, status: st, canSearchLogs }: { slug: string; conn: PublicConnection; status?: CaptureStatus; canSearchLogs: boolean }) {
+  const tables = conn.captureTables.join(", ");
+  const q = encodeURIComponent(`{source=pg, db=${conn.database}}`);
+  let text: string;
+  let bad = false;
+  if (!st) text = `Capturing ${tables}: waiting for the engine to start it.`;
+  else if (st.state === "starting") text = `Starting capture of ${tables} (copying the tables first).`;
+  else if (st.state === "retrying") {
+    bad = true;
+    const at = st.retryAt ? new Date(st.retryAt).toLocaleTimeString("en", { hour12: false }) : "soon";
+    text = `Capture stopped: ${st.error ?? "unknown error"}. Trying again at ${at}.`;
+  } else {
+    text = `Capturing ${tables}: ${num(st.stored)} changes stored${st.lastCommit ? `, last one committed ${ago(st.lastCommit / 1e6)}` : ", none yet"}.`;
+    if (st.error) {
+      bad = true;
+      text += ` ${st.error}.`;
+    }
+  }
+  return (
+    <p className={`mt-1 flex flex-wrap items-center gap-x-2 text-xs ${bad ? "text-destructive" : "text-muted-foreground"}`}>
+      <span className={`inline-block size-1.5 rounded-full ${bad ? "bg-destructive" : st?.state === "running" ? "bg-primary" : "bg-muted-foreground"}`} aria-hidden />
+      <span>{text}</span>
+      {canSearchLogs && (
+        <Link className="underline underline-offset-4" href={`/app/o/${slug}/logs?q=${q}&since=1h`}>
+          View changes
+        </Link>
+      )}
+    </p>
+  );
+}
+
+function CaptureDialog({ slug, conn, onClose }: { slug: string; conn: PublicConnection; onClose: () => void }) {
+  const { run, pending } = useAction();
+  const [tables, setTables] = useState(conn.captureTables.join("\n"));
+  const [snapshot, setSnapshot] = useState(conn.captureSnapshot);
+  const on = conn.captureTables.length > 0;
+  const list = () => tables.split(/[\s,]+/).map((t) => t.trim()).filter(Boolean);
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(() => setCapture(slug, conn.id, { tables: list(), snapshot }), on ? "Capture updated" : "Capture turned on", onClose);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Capture changes from {conn.name}</DialogTitle>
+            <DialogDescription>
+              Every committed insert, update and delete in these tables is stored in this organization&apos;s logs, with its commit
+              time and the old and new values. Search them on the Logs page with <code className="font-mono">{`{source=pg, table=public.orders}`}</code>.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="cap-tables">Tables</Label>
+            <Textarea id="cap-tables" value={tables} onChange={(e) => setTables(e.target.value)} rows={4} className="font-mono" placeholder={"public.orders\npublic.order_items"} required />
+            <p className="text-xs text-muted-foreground">One schema.table per line. The engine keeps a copy of each table in memory, so start with small and medium tables.</p>
+          </div>
+          <div className="rounded-lg border p-3">
+            <Toggle
+              checked={snapshot}
+              onChange={setSnapshot}
+              title="Store a snapshot on start"
+              text="Each time capture starts, also store every existing row (op=snapshot). Changes made while capture was stopped are not recorded, so this gives you a fresh baseline."
+            />
+          </div>
+          <DialogFooter className="gap-2">
+            {on && (
+              <Button type="button" variant="outline" disabled={pending} onClick={() => run(() => setCapture(slug, conn.id, { tables: [], snapshot: false }), "Capture turned off", onClose)}>
+                Turn off
+              </Button>
+            )}
+            <Button type="submit" disabled={pending}>{pending ? "Checking tables…" : on ? "Save" : "Turn on capture"}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

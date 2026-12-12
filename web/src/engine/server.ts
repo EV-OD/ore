@@ -5,6 +5,8 @@
  *   POST /job    a Job (core.ts) as JSON -> newline-delimited JSON events,
  *                the last one {"t":"done",...}. Closing the connection kills
  *                the process.
+ *   PUT  /captures   the full list of change captures to run (capture.ts) -> their status
+ *   GET  /captures   their status
  *
  * Every request needs `Authorization: Bearer $ENGINE_TOKEN`. Listen on a
  * private address only (ENGINE_LISTEN=10.99.0.1:7700).
@@ -14,6 +16,7 @@
 import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { engineInfo, runJob, type Job } from "./core";
+import { captureStatus, setCaptures, type CaptureSpec } from "./capture";
 
 const token = process.env.ENGINE_TOKEN ?? "";
 if (token.length < 32) {
@@ -52,6 +55,16 @@ const server = http.createServer(async (req, res) => {
   };
   if (!authorized(req)) return json(401, { error: "unauthorized" });
   if (req.method === "GET" && req.url === "/info") return json(200, engineInfo());
+  if (req.url === "/captures") {
+    if (req.method === "GET") return json(200, captureStatus());
+    if (req.method === "PUT") {
+      try {
+        return json(200, setCaptures(JSON.parse(await body(req)) as CaptureSpec[]));
+      } catch (e) {
+        return json(400, { error: (e as Error).message });
+      }
+    }
+  }
   if (req.method !== "POST" || req.url !== "/job") return json(404, { error: "not found" });
 
   let job: Job;
