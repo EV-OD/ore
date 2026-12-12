@@ -6,7 +6,7 @@
     "predev": "node scripts/copy-monaco.mjs",
     "dev": "vite",
     "prebuild": "node scripts/copy-monaco.mjs",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node -e \"require('fs').writeFileSync('../internal/web/dist/.placeholder','')\"",
     "typecheck": "tsc --noEmit"
   },
   "packageManager": "pnpm@12.16.1",
