@@ -84,7 +84,7 @@ def nginx(host):
                 "level": "error" if status >= 500 else "warn" if status >= 400 else "info",
                 "ip": ip, "method": method, "path": path.split("?")[0][:300], "status": status,
                 "bytes": int(size), "referer": ref[:300], "agent": agent[:300],
-                "bot": any(b in agent.lower() for b in ("bot", "crawl", "spider", "curl", "python", "go-http", "scan")),
+                "bot": any(b in agent.lower() for b in ("bot", "crawl", "spider", "curl", "python", "go-http", "scan", "zgrab", "wget", "httpx", "nuclei")),
             },
         }))
 
