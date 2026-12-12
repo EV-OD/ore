@@ -41,7 +41,12 @@ chown -R orehub:orehub $APP
 
 # --- build (1 GB RAM: swap does the rest)
 cd $APP/web
-sudo -u orehub bash -c 'while IFS= read -r l; do [ -n "$l" ] && export "$l"; done; pnpm install --frozen-lockfile --config.confirmModulesPurge=false && NODE_OPTIONS=--max-old-space-size=2560 pnpm build && pnpm db:push' < /etc/ore-hub/env
+# SKIP_BUILD=1 reuses the last build (it takes about 30 minutes here)
+asuser() { sudo -u orehub bash -c 'while IFS= read -r l; do [ -n "$l" ] && export "$l"; done; '"$1" < /etc/ore-hub/env; }
+if [ -z "${SKIP_BUILD:-}" ]; then
+  asuser 'pnpm install --frozen-lockfile --config.confirmModulesPurge=false && NODE_OPTIONS=--max-old-space-size=2560 pnpm build'
+fi
+asuser 'pnpm db:push'
 cp -r public .next/standalone/ 2>/dev/null || true
 cp -r .next/static .next/standalone/.next/
 # the first super admin (only if there is no user yet); its password goes to a root-only file
