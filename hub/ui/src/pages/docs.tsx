@@ -1,4 +1,5 @@
-import { PageHeader } from "@/components/app/page-header";
+import { DocsView } from "@/components/docs/docs-view";
+
 export default function Page() {
-  return <PageHeader title="docs (not ported yet)" />;
+  return <DocsView />;
 }

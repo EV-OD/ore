@@ -3,3 +3,4 @@
 /ui/node_modules/
 /internal/web/dist/*
 !/internal/web/dist/index.html
+/ui/public/monaco/
