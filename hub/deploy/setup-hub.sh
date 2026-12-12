@@ -3,9 +3,14 @@
 # in SQLite (/var/lib/ore-hub/data/hub.db). Run as root:
 #   ENGINE_URL=http://10.99.0.1:7700 ENGINE_TOKEN=... PUBLIC_URL=https://ore.example.com bash setup-hub.sh
 # Builds the SPA (pnpm) and the binary (Go) as BUILD_USER (default ubuntu): about a minute.
+# ENGINE_URL, ENGINE_TOKEN, PUBLIC_URL default to the values already in /etc/ore-hub/env
+# (BETTER_AUTH_URL for PUBLIC_URL). BUILT=<dir> installs a binary already built.
 # Moving from the Next.js Hub: the first run imports its PostgreSQL data
 # (DATABASE_URL in /etc/ore-hub/env) once; CONNECTION_KEY stays, so saved passwords still open.
 set -euo pipefail
+envval() { sed -n "s/^$1=//p" /etc/ore-hub/env 2>/dev/null | head -1; }
+: "${ENGINE_URL:=$(envval ENGINE_URL)}" "${ENGINE_TOKEN:=$(envval ENGINE_TOKEN)}"
+: "${PUBLIC_URL:=$(envval PUBLIC_URL)}"; : "${PUBLIC_URL:=$(envval BETTER_AUTH_URL)}"
 : "${ENGINE_URL:?}" "${ENGINE_TOKEN:?}" "${PUBLIC_URL:?}"
 BRANCH=${BRANCH:-main}
 APP=/opt/ore
@@ -33,10 +38,15 @@ chmod 600 /etc/ore-hub/env
 git config --global --add safe.directory $APP 2>/dev/null || true
 if [ -d $APP/.git ]; then git -C $APP fetch -q origin $BRANCH && git -C $APP checkout -q -f -B $BRANCH origin/$BRANCH
 else git clone -q -b $BRANCH https://github.com/EV-OD/ore.git $APP; fi
-bash $APP/hub/deploy/install-go.sh
-chown -R $BUILD_USER $APP
-sudo -u $BUILD_USER bash -lc "set -e; cd $APP/hub/ui && (command -v pnpm >/dev/null || corepack enable --install-directory ~/.local/bin) && export PATH=~/.local/bin:\$PATH && pnpm install --frozen-lockfile --config.confirmModulesPurge=false && pnpm build"
-sudo -u $BUILD_USER bash -lc "cd $APP/hub && /usr/local/go/bin/go build -trimpath -ldflags='-s -w' -o orehub ./cmd/orehub"
+if [ -n "${BUILT:-}" ]; then
+  # BUILT=<checkout of the same commit where hub/orehub is already built (UI included)>
+  install -m 755 $BUILT/hub/orehub $APP/hub/orehub
+else
+  bash $APP/hub/deploy/install-go.sh
+  chown -R $BUILD_USER $APP
+  sudo -u $BUILD_USER bash -lc "set -e; cd $APP/hub/ui && (command -v pnpm >/dev/null || corepack enable --install-directory ~/.local/bin) && export PATH=~/.local/bin:\$PATH && pnpm install --frozen-lockfile --config.confirmModulesPurge=false && pnpm build"
+  sudo -u $BUILD_USER bash -lc "cd $APP/hub && /usr/local/go/bin/go build -trimpath -ldflags='-s -w' -o orehub ./cmd/orehub"
+fi
 install -m 755 $APP/hub/orehub /usr/local/bin/orehub
 chown -R root:root $APP && chmod -R a+rX $APP
 
