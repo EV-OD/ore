@@ -54,7 +54,18 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE "+o+"/connections/{id}", s.org("connection:delete", s.handleDeleteConn))
 	m.HandleFunc("PUT "+o+"/connections/{id}/capture", s.org("connection:update", s.handleSetCapture))
 
+	m.HandleFunc("GET "+o+"/agents", s.org("", s.handleAgents))
+	m.HandleFunc("POST "+o+"/agents", s.org("agent:create", s.handleCreateAgent))
+	m.HandleFunc("POST "+o+"/agents/{id}/token", s.org("agent:create", s.handleAgentToken))
+	m.HandleFunc("DELETE "+o+"/agents/{id}", s.org("agent:delete", s.handleDeleteAgent))
+	m.HandleFunc("GET /api/agent/connect", s.handleAgentConnect)
+
 	m.HandleFunc("POST "+o+"/sql", s.handleSQL)
+	m.HandleFunc("GET "+o+"/sql/schema", s.org("", s.handleSQLSchema))
+	m.HandleFunc("POST "+o+"/sql/sessions", s.org("", s.handleOpenSQLSession))
+	m.HandleFunc("POST "+o+"/sql/sessions/{id}/run", s.org("", s.handleRunSQLSession))
+	m.HandleFunc("POST "+o+"/sql/sessions/{id}/cancel", s.org("", s.handleCancelSQLSession))
+	m.HandleFunc("DELETE "+o+"/sql/sessions/{id}", s.org("", s.handleCloseSQLSession))
 	m.HandleFunc("GET "+o+"/oredb", s.handleOredb)
 	m.HandleFunc("POST "+o+"/ore", s.handleOre)
 
@@ -99,6 +110,12 @@ func (s *Server) static() http.Handler {
 					w.Header().Set("Cache-Control", "public, max-age=3600")
 				}
 				files.ServeHTTP(w, r)
+				return
+			}
+			// a missing script or style must fail as one: index.html in its place
+			// shows up as "Unexpected token '<'" far from the cause
+			if strings.HasPrefix(p, "assets/") || strings.HasPrefix(p, "monaco/") {
+				http.Error(w, "not found: /"+p+" is not in this build of the UI", http.StatusNotFound)
 				return
 			}
 		}

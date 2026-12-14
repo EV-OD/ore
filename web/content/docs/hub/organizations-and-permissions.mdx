@@ -55,6 +55,7 @@ Built-in roles can't be edited. ✓ means the role has the permission.
 | `environment`: create, update, delete | ✓ | ✓ | | |
 | `connection`: create, update, delete | ✓ | ✓ | | |
 | `connection`: use | ✓ | ✓ | ✓ | |
+| `agent`: create, delete | ✓ | ✓ | | |
 | `query`: run | ✓ | ✓ | ✓ | |
 | `query`: write | ✓ | ✓ | | |
 | `oredb`: wal, mirror | ✓ | ✓ | | |
@@ -75,6 +76,8 @@ Built-in roles can't be edited. ✓ means the role has the permission.
 | Environments (`environment`) | `create`, `update`, `delete` | Create, rename and delete environments. Deleting one deletes its connections. |
 | Database connections (`connection`) | `create`, `update`, `delete` | Add, edit and delete connections. People who can create or edit connections also see host, port, user and SSL mode. |
 | | `use` | Open the console on a connection, without seeing its password. |
+| Agents (`agent`) | `create` | Create [agents](/docs/hub/agents) and replace their tokens. |
+| | `delete` | Delete agents that no connection uses. |
 | SQL (`query`) | `run` | Run read-only queries. |
 | | `write` | Run statements that change data, on connections that aren't read-only. |
 | oredb (`oredb`) | `wal` | Stream WAL records with `oredb wal-dump`. |

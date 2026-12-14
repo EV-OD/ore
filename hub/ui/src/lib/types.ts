@@ -10,6 +10,7 @@ export type PublicConnection = {
   hasPassword: boolean;
   captureTables: string[];
   captureSnapshot: boolean;
+  agentId: string; // "" when the Hub dials the database itself
   host?: string;
   port?: number;
   username?: string;

@@ -1,38 +1,93 @@
 ---
 title: Console
-description: A psql-style terminal and a SQL editor against a saved connection, plus oredb's WAL tools.
+description: A SQL IDE and a psql-style terminal against a saved connection, plus oredb's WAL tools.
 ---
 
 The **Console** page needs `connection:use`. Pick a connection at the top;
 connections are grouped by environment. Next to the picker, Ore Hub says
 whether the session is read-only and whether replication is allowed.
 
-The console has two tabs: **Terminal** and **SQL editor**.
+The console has two tabs: **SQL IDE** and **psql terminal**. It opens on
+the one you used last.
+
+## Sessions
+
+Each tab keeps its own database **session**: one PostgreSQL connection that
+lasts across runs, like psql. So `BEGIN` in one run and `COMMIT` in a later
+one work, and so do `SET`, temporary tables, prepared statements and
+cursors. The session is closed:
+
+- when you switch connection or leave the page (an open transaction is
+  rolled back);
+- after 15 minutes without a run;
+- when you have more than 5 open sessions (your least recently used one
+  closes).
+
+If a session was closed while you weren't in a transaction, the next run
+quietly opens a new one. If it was closed with a transaction open, the run
+stops and tells you, because that transaction's changes were rolled back.
+
+Scripts are split into statements, which run one at a time in order, as
+psql does. The first error stops the script; the statements before it have
+run. Strings, quoted names, comments, dollar-quoted bodies and
+`BEGIN ATOMIC … END` function bodies are understood, so a `;` inside them
+doesn't split anything.
 
 ## Read-only or read-write
 
-Every SQL request opens a new database session. Ore Hub makes it read-only
-with `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY` unless **both**:
+A session can write only when **both** are true:
 
 - the connection is not marked read-only, and
 - you have the `query:write` permission.
 
-A write in a read-only session fails with PostgreSQL's error 25006, and the
-console adds `(this connection or your role is read-only)`.
+Otherwise the session is **read-only**. Each run is one
+`BEGIN TRANSACTION READ ONLY` transaction that is always rolled back:
 
-Running SQL at all needs `query:run`. Each statement has a 30-second
-`statement_timeout`, and connecting times out after 8 seconds.
+- any write fails with PostgreSQL's error 25006;
+- transaction commands (`BEGIN`, `START`, `COMMIT`, `END`, `ROLLBACK`,
+  `ABORT`, `PREPARE TRANSACTION`) are refused before anything runs, because
+  they would end that transaction. Savepoints work;
+- settings changed with `SET` last for that run only.
 
-## Terminal
+Ore Hub checks your permissions on every run. If you lose `query:write`
+while a writable session is open, the session is closed and you open a new,
+read-only one.
+
+Running SQL at all needs `query:run`.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Rows returned per result | 2,000 by default; pick 100, 500, 2,000 or 10,000 in the IDE |
+| `statement_timeout` | 30 seconds (writers may change it with `SET`) |
+| Longest run | 5 minutes, whatever `statement_timeout` says |
+| One value | 256 KB; longer values are cut and marked |
+| Script size | 1 MB |
+| Connecting | times out after 8 seconds |
+
+Queries that only read (`SELECT`, `WITH … SELECT`, `VALUES`, `TABLE`) are
+read through a cursor, so Ore Hub fetches only the rows it shows: a
+`SELECT *` on a table of millions of rows returns the first rows at once,
+marked *there are more*, instead of reading the whole table. The row count
+is exact for every other result.
+
+## psql terminal
 
 The terminal reads like psql.
 
 - **SQL** runs when the input ends with `;`. Press Enter without a `;` to
   continue on the next line, or Shift+Enter for a new line in the same input.
   Results print as psql's aligned tables, with `(N rows)` underneath.
+- The prompt is `db=>`, `db=*>` inside a transaction, and `db=!>` after an
+  error in one (only `ROLLBACK` works then), as in psql.
+- Errors print as psql does: `ERROR:`, then `LINE n:` with a `^` under the
+  spot PostgreSQL points at, then `DETAIL:` and `HINT:`. `RAISE NOTICE`
+  output prints as `NOTICE:`.
 - **Backslash commands** and `oredb …`, `clear` and `help` run at once.
 - **Up** and **Down** walk through your last 200 commands.
-- **Ctrl+C** or the **Stop** button stops a running `oredb` stream.
+- **Ctrl+C** or the **Stop** button cancels a running query (PostgreSQL
+  cancels it on the server) or stops an `oredb` stream.
 
 Type `\?` or `help` for this list:
 
@@ -41,7 +96,11 @@ SQL        any statement; end it with ; (Shift+Enter for a new line)
 \dt [pat]  tables          \d name   columns of a table
 \dv        views           \dn       schemas
 \l         databases       \du       roles
-\conninfo  this session    clear     clear the screen
+\df [pat]  functions       \di [pat] indexes
+\dx        extensions      \x        expanded display on/off
+\timing    timing on/off   \conninfo this session
+clear      clear the screen
+BEGIN … COMMIT work across lines: the prompt shows =*> inside a transaction
 oredb wal-dump [--limit N] [--start X/Y] [--seconds S]   stream WAL records (replication connections)
 oredb mirror schema.table [...] [--seconds S]           mirror tables and print each change
 oredb explain <Assay query>                             show the plan of a log query
@@ -58,6 +117,11 @@ The backslash commands are translated to catalog queries:
 | `\dn` | Schemas and their owners. |
 | `\l` | Databases, owner, encoding and size. |
 | `\du` | Roles: superuser, replication, login. |
+| `\df [pattern]` | Functions, procedures and aggregates outside the system schemas, with arguments and result type. |
+| `\di [pattern]` | Indexes and their definitions; the pattern matches the index or the table name. |
+| `\dx` | Installed extensions. |
+| `\x` | Expanded display on or off: one `-[ RECORD n ]-` block per row, like psql's `\x`. |
+| `\timing` | Show `Time: … ms` after each command, or not (on by default). |
 | `\conninfo` | Database, user, server version, whether it's a standby, and whether the session is read-only. |
 
 ### oredb commands
@@ -98,22 +162,105 @@ from logs since 6h                 -- logs: all streams; time: last 6h
 | timechart 5m count() by service  -- outputs _time (per 5m), service, count; empty buckets filled with 0
 ```
 
-## SQL editor
+## SQL IDE
 
-The **SQL editor** tab is a Monaco editor with a result grid below it.
+The **SQL IDE** tab has a schema browser on the left, query tabs and a
+Monaco editor in the middle, and results below.
 
-- **Run** or **Cmd+Enter** (Ctrl+Enter on Windows and Linux) runs the
-  selection, or the whole script when nothing is selected.
-- A script with several statements returns several results. Pick one with
-  the tabs above the grid; each tab shows the command and its row count.
-- The grid shows row numbers, right-aligns numbers and greys out `NULL`.
-  Hover a cell to see its full value.
-- Each result shows at most 2,000 rows.
-- Errors show PostgreSQL's message and hint.
-- **Clear results** empties the result panel.
+### Running
+
+| Action | Keys | Runs |
+|---|---|---|
+| **Run** | Cmd+Enter (Ctrl+Enter) | the selection, or else the statement the cursor is in |
+| **Run all** | Cmd+Shift+Enter (Ctrl+Shift+Enter) | the selection, or else the whole script |
+| **Explain** | Cmd+E (Ctrl+E) | `EXPLAIN (FORMAT JSON)` of the statement at the cursor |
+| **Explain analyze** | from the Explain menu | `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`: runs the statement and measures it |
+| **Format** | Shift+Alt+F | reformats the script (or the selection) with sql-formatter |
+| **Stop** | | cancels the running query on the server |
+
+The statement that is running is highlighted. When a statement fails, the
+spot PostgreSQL points at is underlined in the editor; hover it for the
+message, detail and hint.
+
+**Explain analyze** really runs the statement. On a writable session
+outside a transaction, a statement that changes data (`INSERT`, `UPDATE`,
+`DELETE`, DDL …) is wrapped in `BEGIN … ROLLBACK` so it is measured and
+then undone. Inside your own open transaction the IDE asks first, because
+it runs as part of that transaction.
+
+### Transactions
+
+The toolbar shows **auto-commit** while no transaction is open: each
+statement commits on its own. After `BEGIN` it shows **In transaction**
+with **Commit** and **Rollback** buttons, and **Transaction failed** after
+an error in one (only Rollback works then). Closing or reloading the page
+with a transaction open asks first, since the transaction would be rolled
+back. Read-only sessions show **read-only**.
+
+### Autocompletion
+
+Completion knows the connection's schemas, tables, views, columns and
+functions, as well as SQL keywords and common functions:
+
+- columns of the tables the current statement uses come first;
+- after `alias.` or `table.` you get that table's columns (aliases from
+  `FROM` and `JOIN` are understood), and after `schema.` its tables and
+  functions;
+- names that need quoting are quoted.
+
+### Schema browser
+
+The tree lists every schema you can see, with its tables, views,
+materialized views, foreign tables and functions. Rows show the planner's
+row estimate; open a table for its columns (primary key marked), size and
+index count. Search matches table and column names.
+
+- Click a column, or double-click a table or schema, to insert its name.
+- A table's **⋯** menu: *Select first 100 rows* and *Count rows* add the
+  query to the editor and run it; *Insert SELECT with all columns*; *Insert
+  name*; *Describe columns* (types, nullability, defaults, comments); and
+  *Insert index definitions*.
+- **↻** reloads the schema after you change it.
+
+The tree shows at most 5,000 tables and views and 2,000 functions.
+
+### Results
+
+A script with several statements gives a result tab for each statement
+that returns rows, plus:
+
+- **Plan**, for `EXPLAIN (FORMAT JSON)` results: the plan as a tree with
+  costs and row estimates. After Explain analyze each node also shows actual
+  rows, loops and its own time, with a bar for its share of the total;
+  nodes that take over 30% are marked, and so are row estimates that are off
+  by 10× or more.
+- **Messages**: each statement's command, row count and time, notices
+  (`RAISE NOTICE`), and the error with its SQLSTATE and which statement it
+  was in.
+- **History**: the queries you ran, kept in this browser (200 at most).
+  Click one to open it in a new tab.
+
+The grid:
+
+- click a column header to sort (again for descending, a third time to
+  undo); NULLs sort last, numbers sort as numbers;
+- **Filter rows** keeps the rows where any value contains the text;
+- click a cell and use the arrow keys; Cmd+C (Ctrl+C) copies its value;
+- **Record**, double-click or Enter shows one row at a time as a list of
+  column and value (like psql's `\x`), with JSON pretty-printed;
+- **Copy** copies the shown rows as tab-separated text, which pastes into
+  spreadsheets; **Export** downloads CSV, JSON or TSV;
+- the grid shows only the rows on screen, so 10,000 rows scroll smoothly.
+
+### Tabs
+
+Query tabs are saved in your browser per organization, and each keeps its
+own undo history. **+** adds a tab, double-click renames it, and the **×**
+(or a middle click) closes it. All tabs share the console's session, so a
+transaction opened in one tab is open in the others.
 
 ## What gets recorded
 
-Every SQL statement and every `oredb wal-dump` or `oredb mirror` session
+Every SQL run (the whole script, with its total row count and time) and every `oredb wal-dump` or `oredb mirror` session
 goes into the organization's [activity log](/docs/hub/organizations-and-permissions#activity),
 with the connection, row count, time and any error.

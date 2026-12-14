@@ -1,7 +1,7 @@
 import { Link, usePathname, useRouter } from "@/lib/next";
 import { useTheme } from "@/lib/theme";
 import {
-  Activity, BookOpen, Boxes, Check, ChevronsUpDown, Code2, Database, Gauge, KeyRound, LogOut, Moon, ScrollText, Settings,
+  Activity, BookOpen, Boxes, Check, ChevronsUpDown, Code2, Database, Gauge, Server, KeyRound, LogOut, Moon, ScrollText, Settings,
   Shield, Sun, SquareTerminal, UserRound, Users,
 } from "lucide-react";
 import {
@@ -44,6 +44,10 @@ export function AppSidebar({
   const manage = current
     ? [
         { href: `${base}/environments`, label: "Environments", icon: Database, show: true },
+        {
+          href: `${base}/agents`, label: "Agents", icon: Server,
+          show: has("agent", "create") || has("agent", "delete") || has("connection", "create") || has("connection", "update"),
+        },
         { href: `${base}/members`, label: "Members", icon: Users, show: true },
         { href: `${base}/roles`, label: "Roles", icon: KeyRound, show: has("ac", "read") || has("ac", "create") },
         { href: `${base}/activity`, label: "Activity", icon: Activity, show: has("member", "update") || has("organization", "update") },

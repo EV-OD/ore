@@ -12,7 +12,7 @@ const QUERY: [string, string][] = [
 ];
 
 const FEATURES: [string, string][] = [
-  ["Console", "A psql-style terminal and a SQL editor for every connection you're allowed to use. Sessions are read-only unless the connection and your role both allow writes. Stream the WAL or mirror tables with oredb."],
+  ["Console", "A SQL IDE (schema browser, autocompletion, transactions, explain plans) and a psql-style terminal for every connection you're allowed to use. Sessions are read-only unless the connection and your role both allow writes. Stream the WAL or mirror tables with oredb."],
   ["Logs", "Send JSON lines with an ingest key. Search by labels, fields and words over columnar parts with per-block bloom filters, and set how long to keep them."],
   ["Ore IDE", "Completion and hover from the standard library, errors as you type, the generated assembly beside your code, and sandboxed runs on macOS or in QEMU."],
 ];

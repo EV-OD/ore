@@ -84,6 +84,18 @@ CREATE TABLE IF NOT EXISTS connection (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS connection_env ON connection(environment_id);
+CREATE TABLE IF NOT EXISTS agent (           -- orehub agent: reaches databases the Hub can't
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  prefix TEXT NOT NULL,
+  hash TEXT NOT NULL UNIQUE,                   -- sha256 of the token
+  hostname TEXT, version TEXT,                 -- as the agent last reported them
+  last_seen_at INTEGER,
+  created_by TEXT REFERENCES user(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (organization_id, name)
+);
 CREATE TABLE IF NOT EXISTS activity (
   id TEXT PRIMARY KEY,
   organization_id TEXT NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
@@ -142,7 +154,21 @@ func OpenDB(path string) (*DB, error) {
 	if _, err := d.Exec(schema); err != nil {
 		return nil, fmt.Errorf("creating tables: %w", err)
 	}
-	return &DB{d}, nil
+	db := &DB{d}
+	// columns added after the first release
+	if err := db.addColumn("connection", "agent_id", "TEXT REFERENCES agent(id)"); err != nil {
+		return nil, err
+	}
+	return db, nil
+}
+
+func (d *DB) addColumn(table, col, def string) error {
+	var n int
+	if err := d.QueryRow("SELECT count(*) FROM pragma_table_info(?) WHERE name=?", table, col).Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	_, err := d.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, col, def))
+	return err
 }
 
 func newID() string {

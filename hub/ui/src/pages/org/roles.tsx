@@ -21,6 +21,7 @@ const permissionHelp: Record<string, { title: string; actions: Record<string, st
     title: "Database connections",
     actions: { create: "Add", update: "Edit", delete: "Delete", use: "Use in the console (without seeing the password)" },
   },
+  agent: { title: "Agents", actions: { create: "Create and replace tokens", delete: "Delete" } },
   query: { title: "SQL", actions: { run: "Run read-only queries", write: "Run statements that change data" } },
   oredb: { title: "oredb", actions: { wal: "Read the WAL stream", mirror: "Mirror tables" } },
   logs: { title: "Logs", actions: { read: "Search", ingest: "Manage ingest keys", manage: "Retention and compaction" } },

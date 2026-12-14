@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -51,13 +52,15 @@ type Conn struct {
 	Replication, ReadOnly                                     bool
 	CaptureTables                                             sql.NullString
 	CaptureSnapshot                                           bool
+	AgentID                                                   sql.NullString // dialed through this agent
+	dial                                                      func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-const connCols = "id, organization_id, environment_id, name, host, port, database, username, password_enc, sslmode, replication, read_only, capture_tables, capture_snapshot"
+const connCols = "id, organization_id, environment_id, name, host, port, database, username, password_enc, sslmode, replication, read_only, capture_tables, capture_snapshot, agent_id"
 
 func scanConn(row interface{ Scan(...any) error }) (*Conn, error) {
 	var c Conn
-	err := row.Scan(&c.ID, &c.OrgID, &c.EnvID, &c.Name, &c.Host, &c.Port, &c.Database, &c.Username, &c.PasswordEnc, &c.SSLMode, &c.Replication, &c.ReadOnly, &c.CaptureTables, &c.CaptureSnapshot)
+	err := row.Scan(&c.ID, &c.OrgID, &c.EnvID, &c.Name, &c.Host, &c.Port, &c.Database, &c.Username, &c.PasswordEnc, &c.SSLMode, &c.Replication, &c.ReadOnly, &c.CaptureTables, &c.CaptureSnapshot, &c.AgentID)
 	return &c, err
 }
 
@@ -66,7 +69,23 @@ func (s *Server) getConn(ctx context.Context, orgID, id string) (*Conn, error) {
 	if err != nil {
 		return nil, notFound("Connection")
 	}
+	s.attachAgent(c)
 	return c, nil
+}
+
+// attachAgent makes a connection with an agent dial through it.
+func (s *Server) attachAgent(c *Conn) {
+	if c.AgentID.Valid && c.AgentID.String != "" {
+		c.dial = s.agentDialer(c.OrgID, c.AgentID.String)
+	}
+}
+
+// viaAgent refuses oredb tools for connections behind an agent: they run in the engine, which dials directly.
+func (c *Conn) viaAgent() error {
+	if c.AgentID.Valid && c.AgentID.String != "" {
+		return userErr("%s is reached through an agent. Capture, WAL streaming and mirroring don't work through agents yet.", c.Name)
+	}
+	return nil
 }
 
 func (c *Conn) Tables() []string {
@@ -93,7 +112,7 @@ func (c *Conn) public(canEdit bool) map[string]any {
 	m := map[string]any{
 		"id": c.ID, "environmentId": c.EnvID, "name": c.Name, "database": c.Database,
 		"replication": c.Replication, "readOnly": c.ReadOnly, "hasPassword": c.PasswordEnc.Valid && c.PasswordEnc.String != "",
-		"captureTables": orEmpty(c.Tables()), "captureSnapshot": c.CaptureSnapshot,
+		"captureTables": orEmpty(c.Tables()), "captureSnapshot": c.CaptureSnapshot, "agentId": c.AgentID.String,
 	}
 	if canEdit {
 		m["host"], m["port"], m["username"], m["sslmode"] = c.Host, c.Port, c.Username, c.SSLMode
@@ -157,6 +176,7 @@ func (s *Server) handleConnections(r *http.Request, c *OrgCtx) (any, error) {
 
 type connInput struct {
 	EnvironmentID string `json:"environmentId"`
+	AgentID       string `json:"agentId"` // empty: the Hub dials the host itself
 	Name, Host    string
 	Port          json.Number
 	Database      string
@@ -216,17 +236,21 @@ func (s *Server) handleSaveConn(r *http.Request, c *OrgCtx) (any, error) {
 	if n == 0 {
 		return nil, notFound("Environment")
 	}
+	agentID, err := s.checkAgent(r.Context(), c.Org.ID, in.AgentID)
+	if err != nil {
+		return nil, err
+	}
 	if id == "" {
 		var pw any
 		if in.Password != "" {
 			pw = s.sealer.Seal(in.Password)
 		}
-		_, err = s.db.ExecContext(r.Context(), `INSERT INTO connection (id, organization_id, environment_id, name, host, port, database, username, password_enc, sslmode, replication, read_only, created_by, created_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, newID(), c.Org.ID, in.EnvironmentID, in.Name, in.Host, port, in.Database, in.Username, pw, in.SSLMode, in.Replication, in.ReadOnly, c.User.ID, nowMs())
+		_, err = s.db.ExecContext(r.Context(), `INSERT INTO connection (id, organization_id, environment_id, name, host, port, database, username, password_enc, sslmode, replication, read_only, agent_id, created_by, created_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, newID(), c.Org.ID, in.EnvironmentID, in.Name, in.Host, port, in.Database, in.Username, pw, in.SSLMode, in.Replication, in.ReadOnly, agentID, c.User.ID, nowMs())
 		return nil, err
 	}
-	q := "UPDATE connection SET environment_id=?, name=?, host=?, port=?, database=?, username=?, sslmode=?, replication=?, read_only=?"
-	args := []any{in.EnvironmentID, in.Name, in.Host, port, in.Database, in.Username, in.SSLMode, in.Replication, in.ReadOnly}
+	q := "UPDATE connection SET environment_id=?, name=?, host=?, port=?, database=?, username=?, sslmode=?, replication=?, read_only=?, agent_id=?"
+	args := []any{in.EnvironmentID, in.Name, in.Host, port, in.Database, in.Username, in.SSLMode, in.Replication, in.ReadOnly, agentID}
 	if in.Password != "" { // an empty password field keeps the stored one
 		q += ", password_enc=?"
 		args = append(args, s.sealer.Seal(in.Password))
@@ -242,6 +266,19 @@ func (s *Server) handleSaveConn(r *http.Request, c *OrgCtx) (any, error) {
 	return nil, nil
 }
 
+// checkAgent checks an agent id from a form belongs to the organization; "" is no agent.
+func (s *Server) checkAgent(ctx context.Context, orgID, id string) (sql.NullString, error) {
+	if id == "" {
+		return sql.NullString{}, nil
+	}
+	var n int
+	_ = s.db.QueryRowContext(ctx, "SELECT count(*) FROM agent WHERE id=? AND organization_id=?", id, orgID).Scan(&n)
+	if n == 0 {
+		return sql.NullString{}, notFound("Agent")
+	}
+	return sql.NullString{String: id, Valid: true}, nil
+}
+
 func (s *Server) handleDeleteConn(r *http.Request, c *OrgCtx) (any, error) {
 	_, err := s.db.ExecContext(r.Context(), "DELETE FROM connection WHERE id=? AND organization_id=?", r.PathValue("id"), c.Org.ID)
 	go s.syncCaptures()
@@ -254,6 +291,10 @@ func quoteDSN(v string) string {
 
 // pgConnect opens a session on a member's database with the Hub's limits.
 func pgConnect(ctx context.Context, c *Conn, pw string, readOnly bool) (*pgx.Conn, error) {
+	return pgConnectCfg(ctx, c, pw, readOnly, nil)
+}
+
+func pgConnectCfg(ctx context.Context, c *Conn, pw string, readOnly bool, tweak func(*pgx.ConnConfig)) (*pgx.Conn, error) {
 	dsn := fmt.Sprintf("host=%s port=%d dbname=%s user=%s sslmode=%s connect_timeout=8 application_name=ore-hub",
 		quoteDSN(c.Host), c.Port, quoteDSN(c.Database), quoteDSN(c.Username), c.SSLMode)
 	if pw != "" {
@@ -263,9 +304,20 @@ func pgConnect(ctx context.Context, c *Conn, pw string, readOnly bool) (*pgx.Con
 	if err != nil {
 		return nil, userErr("%v", err)
 	}
-	cfg.RuntimeParams["statement_timeout"] = "30000"
+	if c.AgentID.Valid && c.AgentID.String != "" {
+		if c.dial == nil { // never dial an agent's "localhost" from the Hub's machine
+			return nil, userErr("internal error: no route to this connection's agent")
+		}
+		cfg.DialFunc = c.dial
+		// the agent resolves names: its "localhost" and private DNS are not the Hub's
+		cfg.LookupFunc = func(_ context.Context, host string) ([]string, error) { return []string{host}, nil }
+	}
+	cfg.RuntimeParams["statement_timeout"] = statementTimeout
 	if readOnly {
 		cfg.RuntimeParams["default_transaction_read_only"] = "on"
+	}
+	if tweak != nil {
+		tweak(cfg)
 	}
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
@@ -318,7 +370,12 @@ func (s *Server) handleTestConn(r *http.Request, c *OrgCtx) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		conn = &Conn{Host: in.Input.Host, Port: port, Database: in.Input.Database, Username: in.Input.Username, SSLMode: in.Input.SSLMode}
+		agentID, err := s.checkAgent(r.Context(), c.Org.ID, in.Input.AgentID)
+		if err != nil {
+			return nil, err
+		}
+		conn = &Conn{OrgID: c.Org.ID, Host: in.Input.Host, Port: port, Database: in.Input.Database, Username: in.Input.Username, SSLMode: in.Input.SSLMode, AgentID: agentID}
+		s.attachAgent(conn)
 		pw = in.Input.Password
 		if pw == "" && in.ID != "" { // the saved password, when the form leaves it empty
 			if saved, err := s.getConn(r.Context(), c.Org.ID, in.ID); err == nil {
@@ -372,6 +429,9 @@ func (s *Server) handleSetCapture(r *http.Request, c *OrgCtx) (any, error) {
 		return nil, userErr("At most 50 tables.")
 	}
 	if len(tables) > 0 {
+		if err := conn.viaAgent(); err != nil {
+			return nil, err
+		}
 		if !conn.Replication {
 			return nil, userErr("Turn on Replication for this connection first: capture streams WAL from it.")
 		}
@@ -436,7 +496,7 @@ func (s *Server) syncCaptures() error {
 	specs := []engine.CaptureSpec{}
 	for _, c := range conns {
 		pw, err := s.password(c)
-		if err != nil || len(c.Tables()) == 0 {
+		if err != nil || len(c.Tables()) == 0 || c.viaAgent() != nil {
 			continue // a password sealed with another key: the connection needs saving again
 		}
 		specs = append(specs, engine.CaptureSpec{ID: c.ID, Store: c.OrgID, Conn: c.oredbConn(), Password: pw, Tables: c.Tables(), Snapshot: c.CaptureSnapshot})
@@ -463,134 +523,6 @@ func (s *Server) CaptureLoop(ctx context.Context) {
 	}
 }
 
-// ---- SQL console
-
-const maxRows = 2000
-
-type sqlResult struct {
-	Command   string  `json:"command"`
-	RowCount  int64   `json:"rowCount"`
-	Fields    []field `json:"fields"`
-	Rows      [][]any `json:"rows"`
-	Truncated bool    `json:"truncated"`
-}
-
-type field struct {
-	Name string `json:"name"`
-	Type uint32 `json:"type"`
-}
-
-// POST sql {connectionId, sql}: runs it (several statements allowed) and
-// returns every result; read-only unless both the connection and the member allow writes.
-func (s *Server) handleSQL(w http.ResponseWriter, r *http.Request) {
-	u := s.currentUser(r)
-	if u == nil {
-		writeErr(w, &userError{401, "Sign in first."})
-		return
-	}
-	c, err := s.orgCtx(r, u)
-	if err == nil {
-		if err = c.Need("connection", "use"); err == nil {
-			err = c.Need("query", "run")
-		}
-	}
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	in, err := decode[struct {
-		ConnectionID string `json:"connectionId"`
-		SQL          string `json:"sql"`
-	}](r)
-	if err == nil && (in.SQL == "" || len(in.SQL) > 200_000) {
-		err = userErr("Send {connectionId, sql}.")
-	}
-	var conn *Conn
-	if err == nil {
-		conn, err = s.getConn(r.Context(), c.Org.ID, in.ConnectionID)
-	}
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writable := !conn.ReadOnly && c.Can("query", "write")
-	t0 := time.Now()
-	results, err := runSQL(r.Context(), s, conn, in.SQL, !writable)
-	ms := time.Since(t0).Milliseconds()
-	act := activity{OrgID: c.Org.ID, UserID: u.ID, Kind: "sql", ConnectionID: conn.ID, Text: in.SQL, Ms: ms}
-	if err != nil {
-		act.Error = pgMessage(err)
-		s.record(r.Context(), act)
-		out := map[string]any{"error": act.Error}
-		var pe *pgconn.PgError
-		if errors.As(err, &pe) {
-			if pe.Position > 0 {
-				out["position"] = pe.Position
-			}
-			if pe.Hint != "" {
-				out["hint"] = pe.Hint
-			}
-			if pe.Code == "25006" && !writable {
-				out["error"] = act.Error + " (this connection or your role is read-only)"
-			}
-		}
-		writeJSON(w, 400, out)
-		return
-	}
-	var n int64
-	for _, x := range results {
-		n += x.RowCount
-	}
-	act.OK, act.Rows = true, &n
-	s.record(r.Context(), act)
-	writeJSON(w, 200, map[string]any{"results": results, "ms": ms, "readOnly": !writable})
-}
-
-func runSQL(ctx context.Context, s *Server, conn *Conn, q string, readOnly bool) ([]sqlResult, error) {
-	pw, err := s.password(conn)
-	if err != nil {
-		return nil, userErr("%v", err)
-	}
-	db, err := pgConnect(ctx, conn, pw, readOnly)
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close(context.Background())
-	// the simple protocol runs several statements and returns each result;
-	// rows past maxRows are read and dropped, never kept
-	mr := db.PgConn().Exec(ctx, q)
-	results := []sqlResult{}
-	for mr.NextResult() {
-		rr := mr.ResultReader()
-		fds := rr.FieldDescriptions()
-		res := sqlResult{Fields: []field{}, Rows: [][]any{}}
-		for _, f := range fds {
-			res.Fields = append(res.Fields, field{f.Name, f.DataTypeOID})
-		}
-		for rr.NextRow() {
-			if len(res.Rows) >= maxRows {
-				res.Truncated = true
-				continue
-			}
-			vals := rr.Values()
-			row := make([]any, len(vals))
-			for i, v := range vals {
-				row[i] = textValue(fds[i].DataTypeOID, v)
-			}
-			res.Rows = append(res.Rows, row)
-		}
-		tag, err := rr.Close()
-		if err != nil {
-			_ = mr.Close()
-			return nil, err
-		}
-		res.Command = strings.Fields(tag.String() + " ")[0]
-		res.RowCount = tag.RowsAffected()
-		results = append(results, res)
-	}
-	return results, mr.Close()
-}
-
 // textValue turns a text-format value into JSON: numbers and booleans as such,
 // json as JSON, the rest as text.
 func textValue(oid uint32, v []byte) any {
@@ -611,7 +543,8 @@ func textValue(oid uint32, v []byte) any {
 		}
 	case 114, 3802: // json jsonb
 		if json.Valid(v) {
-			return json.RawMessage(v)
+			// copy: v is pgx's read buffer, reused for the next row
+			return json.RawMessage(append([]byte(nil), v...))
 		}
 	}
 	return s

@@ -32,6 +32,10 @@ People with `connection:create` add a connection to an environment:
 **Test** connects and reports the server version, whether it is a standby,
 its `wal_level` and how long the connection took. You can test before saving.
 
+For a database Ore Hub can't reach itself, such as one on a laptop or in a
+private network, choose an agent under **Reach the database**. See
+[Agents](/docs/hub/agents).
+
 ## How passwords are kept
 
 - The password is encrypted with **AES-256-GCM** before it is stored, using
@@ -49,15 +53,21 @@ its `wal_level` and how long the connection took. You can test before saving.
 
 ## Read-only connections
 
-A read-only connection runs every console session with
-`SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`, whatever the
+On a read-only connection every console session is read-only, whatever the
 member's roles allow. A session can write only when **both** are true:
 
 - the connection is not read-only, and
 - the member has the `query:write` permission.
 
-The console shows `read-only session` or `read-write session` next to the
-connection picker. See [Console](/docs/hub/console).
+A read-only session runs each script inside one `READ ONLY` transaction
+that is always rolled back, and refuses `BEGIN`, `COMMIT`, `ROLLBACK` and
+the like, so nothing a read-only script does is ever committed. See
+[Console](/docs/hub/console#read-only-or-read-write).
+
+This is Ore Hub's own guard. For data that must not change, also give the
+connection a PostgreSQL user that only has the grants it needs (for
+example `SELECT` on the tables people may read): the database then refuses
+writes too, whatever happens in the Hub.
 
 ## Replication connections
 

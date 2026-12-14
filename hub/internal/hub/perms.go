@@ -16,6 +16,7 @@ var statement = map[string][]string{
 	"ac":           {"create", "read", "update", "delete"},
 	"environment":  {"create", "update", "delete"},
 	"connection":   {"create", "update", "delete", "use"},
+	"agent":        {"create", "delete"},
 	"query":        {"run", "write"},
 	"oredb":        {"wal", "mirror"},
 	"logs":         {"read", "ingest", "manage"},
@@ -23,7 +24,7 @@ var statement = map[string][]string{
 }
 
 // the order of groups in the role editor
-var permissionOrder = []string{"environment", "connection", "query", "oredb", "logs", "ore", "member", "invitation", "organization", "ac"}
+var permissionOrder = []string{"environment", "connection", "agent", "query", "oredb", "logs", "ore", "member", "invitation", "organization", "ac"}
 
 type Perms map[string][]string
 

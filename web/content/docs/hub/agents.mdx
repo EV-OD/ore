@@ -1,0 +1,95 @@
+---
+title: Agents
+description: Reach databases Ore Hub can't, on a laptop or in a private network, with orehub agent.
+---
+
+Ore Hub connects to databases from the machine it runs on. A database on
+your laptop, in an office network or in a private cloud network is out of its
+reach. An **agent** fixes that: a small program, `orehub agent`, that runs
+next to the database and connects **out** to the Hub. It needs no open ports
+and works behind NAT and firewalls.
+
+## Set up an agent
+
+1. In the Hub, open **Agents** and click **New agent**. Name it after where
+   it runs, like `office network`.
+2. The Hub shows the command to run. The token is shown only once, so copy it
+   before closing the dialog.
+
+   ```bash
+   go install github.com/EV-OD/ore/hub/cmd/orehub@latest
+   ORE_AGENT_TOKEN=oat_... orehub agent --hub https://hub.example.com
+   ```
+
+3. Run it on a machine that can reach the database. The dialog changes to
+   **Connected** as soon as the agent is up.
+4. Click **Add a connection**. **Reach the database** is set to the agent and
+   the host to `localhost`: the host is looked up on the agent's machine, so
+   `localhost` means that machine, not the Hub.
+
+Everything else works as for any connection: **Test**, the console's SQL IDE
+and psql terminal, the schema browser, transactions and **Stop**. Members
+use the connection without seeing its password or where the agent runs.
+
+## What an agent may reach
+
+By default an agent connects only to its own machine (`localhost`,
+`127.0.0.1` and `::1`, any port). To reach other hosts, allow them with
+`--allow`, as often as needed:
+
+```bash
+orehub agent --hub https://hub.example.com --allow db.internal:5432 --allow 10.0.4.12:5432
+```
+
+A pattern is `host:port`. `*` stands for any port (`db.internal:*`) or any
+host (`*:5432`), and `--allow '*'` allows everything. The agent refuses any
+other host and port, and the Hub shows the refusal when someone tests the
+connection.
+
+The allow list is the agent's own: it is set on the machine where the agent
+runs, so people who can edit connections in the Hub can't widen it.
+
+## Keep it running
+
+The agent reconnects by itself when the network or the Hub goes away. Run it
+as a service so it also survives restarts, for example with systemd:
+
+```ini
+[Service]
+Environment=ORE_AGENT_TOKEN=oat_...
+ExecStart=/usr/local/bin/orehub agent --hub https://hub.example.com
+Restart=always
+```
+
+Pass the token in `ORE_AGENT_TOKEN` rather than `--token`: other users of
+the machine can see command lines, but not another user's environment.
+
+While an agent is offline its connections fail with "the agent for this
+connection is offline". The Hub never tries them from its own machine.
+
+## Tokens
+
+- **New token** on the Agents page replaces the token. The old one stops
+  working at once and the running agent disconnects and stops. Start it
+  again with the new command.
+- **Delete** removes an agent. An agent that connections use can't be
+  deleted: delete or move those connections first.
+
+Creating, replacing and deleting agents is recorded in **Activity**, and
+needs the `agent:create` or `agent:delete` permission. People who can add or
+edit connections can choose an agent for them.
+
+## Limits
+
+Change capture, `oredb wal-dump` and `oredb mirror` don't work through an
+agent yet: they run in the Ore engine, which connects to the database
+directly.
+
+## How it works
+
+The agent opens one WebSocket to `/api/agent/connect` on the Hub, signed in
+with its token. Inside it, the Hub opens one stream per database connection.
+For each stream the agent checks the allow list, connects to the host and
+port, and copies bytes both ways. The PostgreSQL protocol runs end to end
+inside the stream, so with `sslmode=require` or `verify-full` the agent only
+sees encrypted traffic.

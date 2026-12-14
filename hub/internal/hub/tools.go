@@ -682,6 +682,10 @@ func (s *Server) handleOredb(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if err := conn.viaAgent(); err != nil {
+		writeErr(w, err)
+		return
+	}
 	if !conn.Replication {
 		writeErr(w, forbidden("%s is not marked as accepting replication connections. An admin can enable it in Environments.", conn.Name))
 		return

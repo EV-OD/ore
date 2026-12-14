@@ -1,6 +1,6 @@
 # Ore Hub
 
-The web app for Ore and oredb: organizations and roles, database connections, an SQL and oredb console, log search, live change capture, and an Ore IDE that builds and runs programs in a sandbox.
+The web app for Ore and oredb: organizations and roles, database connections, a SQL IDE and psql-style console (sessions with real transactions, schema browser, autocompletion, explain plans) with oredb tools, log search, live change capture, and an Ore IDE that builds and runs programs in a sandbox.
 
 One Go binary, `orehub`, holds the API and the web UI (a Preact single-page app embedded at build time). The Hub's own data lives in one SQLite file.
 
@@ -23,7 +23,13 @@ cd hub && CONNECTION_KEY=$(openssl rand -base64 32) ORE_HOME=.. PORT=3100 go run
 
 Without `ENGINE_URL`, jobs (orec, oredb) run in the Hub's own process, using `$ORE_HOME/target/release/orec` and `$ORE_HOME/oredb/target/release/oredb` (or `OREC_BIN`, `OREDB_BIN`). Build those once with `cargo build --release` in the repository root and in `oredb/`.
 
-Tests: `go test ./...` in `hub/`, `pnpm typecheck` in `hub/ui/`.
+Tests: `go test ./...` in `hub/`, `pnpm typecheck` in `hub/ui/`. The SQL console tests also need a PostgreSQL where the user may create tables; without it they are skipped:
+
+```bash
+OREHUB_TEST_PG="host=127.0.0.1 port=54321 user=oredb password=oredb dbname=oredb" go test ./...
+```
+
+(`oredb/testenv/pg.sh` starts that test cluster.)
 
 ## Try it in Docker (OrbStack)
 

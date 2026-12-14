@@ -18,7 +18,7 @@ export default function ConsolePage() {
     document.title = "Console";
   }, []);
 
-  const header = <PageHeader title="Console" description="psql-style terminal and SQL editor. Passwords stay on the server." />;
+  const header = <PageHeader title="Console" description="SQL IDE and psql-style terminal. Passwords stay on the server." />;
   if (!allowed) {
     return (
       <div className="flex h-svh flex-col">

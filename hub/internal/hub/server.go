@@ -34,10 +34,12 @@ type Server struct {
 	mux    *http.ServeMux
 
 	oreHome string
+	sql     *sqlSessions
+	agents  *agentLinks
 }
 
 func New(c Config) *Server {
-	s := &Server{db: c.DB, sealer: c.Sealer, engine: c.Engine, ui: c.UI, secure: c.SecureCookies, mux: http.NewServeMux(), oreHome: c.OreHome}
+	s := &Server{db: c.DB, sealer: c.Sealer, engine: c.Engine, ui: c.UI, secure: c.SecureCookies, mux: http.NewServeMux(), oreHome: c.OreHome, sql: &sqlSessions{m: map[string]*sqlSession{}}, agents: &agentLinks{m: map[string]*agentLink{}}}
 	s.routes()
 	return s
 }
@@ -101,10 +103,16 @@ func writeErr(w http.ResponseWriter, err error) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
+	// encode first: a value that can't be encoded must not become an empty 200
+	body, err := json.Marshal(v)
+	if err != nil {
+		log.Printf("encoding a %d response: %v", status, err)
+		status, body = 500, []byte(`{"error":"internal error: the response could not be encoded"}`)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(append(body, '\n'))
 }
 
 func decode[T any](r *http.Request) (T, error) {

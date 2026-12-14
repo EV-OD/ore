@@ -3,10 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "predev": "node scripts/copy-monaco.mjs",
-    "dev": "vite",
-    "prebuild": "node scripts/copy-monaco.mjs",
-    "build": "tsc --noEmit && vite build && node -e \"require('fs').writeFileSync('../internal/web/dist/.placeholder','')\"",
+    "dev": "node scripts/copy-monaco.mjs && vite",
+    "build": "node scripts/copy-monaco.mjs && tsc --noEmit && vite build && node scripts/check-dist.mjs",
     "typecheck": "tsc --noEmit"
   },
   "packageManager": "pnpm@8.15.9",
@@ -21,6 +19,7 @@
     "preact": "^11.3.0",
     "react-resizable-panels": "^4.27.2",
     "sonner": "^2.0.8",
+    "sql-formatter": "^15",
     "tailwind-merge": "^3.7.3",
     "wouter": "^3.13.0"
   },

@@ -3,6 +3,7 @@
 //
 //	orehub serve          the Hub on $HOSTNAME:$PORT (default 127.0.0.1:3000)
 //	orehub engine         the engine on $ENGINE_LISTEN for a Hub on another machine
+//	orehub agent --hub URL [--allow host:port]...   reach databases the Hub can't (token in $ORE_AGENT_TOKEN)
 //	orehub create-admin --email E [--name N] [--if-none]   make a super admin, print its password
 //	orehub import-pg      copy the old Next.js Hub's PostgreSQL data ($DATABASE_URL) into SQLite
 //
@@ -26,10 +27,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/EV-OD/ore/hub/internal/agent"
 	"github.com/EV-OD/ore/hub/internal/engine"
 	"github.com/EV-OD/ore/hub/internal/hub"
 	"github.com/EV-OD/ore/hub/internal/web"
@@ -45,7 +48,7 @@ func env(k, def string) string {
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: orehub serve | engine | create-admin --email E | import-pg")
+		fmt.Fprintln(os.Stderr, "usage: orehub serve | engine | agent --hub URL | create-admin --email E | import-pg")
 		os.Exit(2)
 	}
 	var err error
@@ -54,6 +57,8 @@ func main() {
 		err = serve()
 	case "engine":
 		err = runEngine()
+	case "agent":
+		err = runAgent(os.Args[2:])
 	case "create-admin":
 		err = createAdmin(os.Args[2:])
 	case "import-pg":
@@ -126,9 +131,52 @@ func serve() error {
 	pub := env("PUBLIC_URL", os.Getenv("BETTER_AUTH_URL"))
 	s := hub.New(hub.Config{DB: db, Sealer: sealer, Engine: eng, UI: web.FS(), SecureCookies: strings.HasPrefix(pub, "https://"), OreHome: oreHome()})
 	go s.CaptureLoop(ctx)
+	go s.SQLSessionLoop(ctx)
 	go s.RetentionLoop(ctx)
 	addr := env("HUB_ADDR", net.JoinHostPort(env("HOSTNAME", "127.0.0.1"), env("PORT", "3000")))
 	return listen(ctx, addr, s)
+}
+
+type listFlag []string
+
+func (l *listFlag) String() string { return strings.Join(*l, ",") }
+func (l *listFlag) Set(v string) error {
+	for _, x := range strings.Split(v, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			*l = append(*l, x)
+		}
+	}
+	return nil
+}
+
+func runAgent(args []string) error {
+	fs := flag.NewFlagSet("agent", flag.ExitOnError)
+	hubURL := fs.String("hub", os.Getenv("ORE_HUB"), "the Hub's address, like https://hub.example.com ($ORE_HUB)")
+	tok := fs.String("token", "", "the agent's token; prefer $ORE_AGENT_TOKEN, which other users can't see in ps")
+	var allow listFlag
+	fs.Var(&allow, "allow", "host:port this agent may connect to, repeatable; * is any port or host (default: this machine only, localhost:*)")
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "usage: ORE_AGENT_TOKEN=oat_... orehub agent --hub https://hub.example.com [--allow db.internal:5432]")
+		fs.PrintDefaults()
+	}
+	_ = fs.Parse(args)
+	if *tok == "" {
+		*tok = os.Getenv("ORE_AGENT_TOKEN")
+	}
+	if *hubURL == "" || !strings.HasPrefix(*tok, "oat_") {
+		fs.Usage()
+		return fmt.Errorf("set --hub and the token (create an agent in the Hub under Organization > Agents)")
+	}
+	if !strings.HasPrefix(*hubURL, "https://") && !strings.HasPrefix(*hubURL, "http://") {
+		return fmt.Errorf("--hub: use https://... (or http:// for a Hub on this network)")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ver := "dev"
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		ver = bi.Main.Version
+	}
+	return agent.Run(ctx, agent.Config{Hub: *hubURL, Token: *tok, Allow: allow, Version: ver})
 }
 
 func runEngine() error {

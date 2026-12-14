@@ -23,6 +23,7 @@ const Logs = page(() => import("./pages/org/logs"));
 const LogSettings = page(() => import("./pages/org/log-settings"));
 const Ide = page(() => import("./pages/org/ide"));
 const Environments = page(() => import("./pages/org/environments"));
+const Agents = page(() => import("./pages/org/agents"));
 const Members = page(() => import("./pages/org/members"));
 const Roles = page(() => import("./pages/org/roles"));
 const Activity = page(() => import("./pages/org/activity"));
@@ -56,6 +57,7 @@ function App() {
                   <Route path="/logs/settings" component={LogSettings} />
                   <Route path="/ide" component={Ide} />
                   <Route path="/environments" component={Environments} />
+                  <Route path="/agents" component={Agents} />
                   <Route path="/members" component={Members} />
                   <Route path="/roles" component={Roles} />
                   <Route path="/activity" component={Activity} />
