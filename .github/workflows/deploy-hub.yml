@@ -1,0 +1,60 @@
+# Deploys Ore Hub to amd1 on every push to linux-engine that touches it.
+# No tests: build the UI and the binary here, send the binary over SSH, and
+# the server swaps it in (hub/deploy/hub-deploy.sh rolls back if it won't start).
+# Secrets: DEPLOY_HOST, DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS (see hub/deploy/setup-cd.sh).
+name: Deploy Hub
+
+on:
+  push:
+    branches: [linux-engine]
+    paths:
+      - "hub/**"
+      - "web/content/docs/**"
+      - ".github/workflows/deploy-hub.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-hub
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: hub/ui/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: hub/ui/pnpm-lock.yaml
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: hub/go.mod
+          cache-dependency-path: hub/go.sum
+
+      - name: Build the UI
+        working-directory: hub/ui
+        run: pnpm install --frozen-lockfile && pnpm build
+
+      - name: Build orehub
+        working-directory: hub
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o orehub ./cmd/orehub
+
+      - name: Deploy to amd1
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes "oredeploy@$HOST" "$GITHUB_SHA" < hub/orehub

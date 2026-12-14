@@ -56,4 +56,5 @@ Open http://localhost:8080 and create the super admin. Then create an organizati
 Two machines on a private network (see `deploy/`):
 
 - `deploy/setup-hub.sh` on the web machine: builds the UI and the binary (about a minute), runs `orehub serve` under systemd, and on its first run imports the old Next.js Hub's PostgreSQL data.
+- Every push to `linux-engine` that changes `hub/` or the docs deploys the Hub by itself (`.github/workflows/deploy-hub.yml`, no tests): GitHub builds the UI and the binary and sends it over SSH to `deploy/hub-deploy.sh` on the web machine, which restarts the Hub and puts the previous binary back if it doesn't come up. `deploy/setup-cd.sh` sets up the restricted `oredeploy` user once; the key and host are the `DEPLOY_*` repository secrets. Rerun it from the Actions tab (Run workflow).
 - `deploy/setup-engine.sh` on the engine machine: builds orec, oredb and orehub, and runs `orehub engine` under systemd. Programs run inside bubblewrap.
