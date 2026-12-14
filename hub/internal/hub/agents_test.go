@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/EV-OD/ore/hub/internal/agent"
+	"github.com/EV-OD/ore/hub/internal/engine"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -26,7 +27,9 @@ type testHub struct {
 }
 
 // newTestHub: org "acme" (o1) with alice (admin) and bob (member), environment e1, served over HTTP.
-func newTestHub(t *testing.T) *testHub {
+func newTestHub(t *testing.T) *testHub { return newTestHubWith(t, nil) }
+
+func newTestHubWith(t *testing.T, eng engine.Client) *testHub {
 	t.Helper()
 	db, err := OpenDB(t.TempDir() + "/hub.db")
 	if err != nil {
@@ -36,7 +39,7 @@ func newTestHub(t *testing.T) *testHub {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &testHub{s: New(Config{DB: db, Sealer: sealer}), cookies: map[string]string{}}
+	h := &testHub{s: New(Config{DB: db, Sealer: sealer, Engine: eng}), cookies: map[string]string{}}
 	now := nowMs()
 	h.must(t, "INSERT INTO organization (id, name, slug, created_at) VALUES ('o1', 'Acme', 'acme', ?)", now)
 	for _, u := range []struct{ id, role string }{{"alice", "admin"}, {"bob", "member"}} {
@@ -278,10 +281,6 @@ func TestAgentPostgres(t *testing.T) {
 		t.Fatalf("cancel through the agent: %v after %s", res, time.Since(t0))
 	}
 
-	// the oredb tools run in the engine and can't use the agent: refused, not dialed from the Hub
-	if code, out := h.call(t, "alice", "PUT", "/connections/"+connID+"/capture", map[string]any{"tables": []string{"public.t"}}); code != 400 || !strings.Contains(fmt.Sprint(out["error"]), "agent") {
-		t.Fatalf("capture through an agent: %d %v", code, out)
-	}
 	// an agent with connections can't be deleted
 	if code, _ := h.call(t, "alice", "DELETE", "/agents/"+id, nil); code != 400 {
 		t.Fatal("deleted an agent that connections use")

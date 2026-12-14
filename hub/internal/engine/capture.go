@@ -32,6 +32,9 @@ type CaptureSpec struct {
 	Password string   `json:"password,omitempty"`
 	Tables   []string `json:"tables"`
 	Snapshot bool     `json:"snapshot"` // store every row as op=snapshot each time capture starts
+	// Tunnel: reach the database through the Hub (a connection behind an
+	// agent); Conn then has no host or port
+	Tunnel bool `json:"tunnel,omitempty"`
 }
 
 type CaptureStatus struct {
@@ -50,6 +53,7 @@ type CaptureStatus struct {
 var tableRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$]*\.[A-Za-z_][A-Za-z0-9_$]*$`)
 var uuidRe = regexp.MustCompile(`^[0-9a-f-]{32,36}$`)
 var passwordInConn = regexp.MustCompile(`password\s*=`)
+var hostInConn = regexp.MustCompile(`(^|\s)(host|hostaddr|port)\s*=`)
 
 const (
 	flushEvery = time.Second
@@ -68,6 +72,7 @@ type capture struct {
 	stopped bool
 	flushMu sync.Mutex
 	kick    chan struct{}
+	tunErr  string // why the tunnel couldn't reach the database in this run: clearer than oredb's own error
 }
 
 type captures struct {
@@ -93,7 +98,7 @@ func validate(s CaptureSpec) error {
 			return fmt.Errorf("capture %s: tables look like schema.table", s.ID)
 		}
 	}
-	if strings.ContainsAny(s.Conn, "\r\n") || passwordInConn.MatchString(s.Conn) {
+	if strings.ContainsAny(s.Conn, "\r\n") || passwordInConn.MatchString(s.Conn) || (s.Tunnel && hostInConn.MatchString(s.Conn)) {
 		return fmt.Errorf("capture %s: bad connection string", s.ID)
 	}
 	return nil
@@ -203,7 +208,28 @@ func (cp *capture) loop(l *Local) {
 
 func (cp *capture) runOnce(l *Local) {
 	s := cp.spec
-	args := []string{"capture", "--json", "--conn", s.Conn}
+	conn := s.Conn
+	if s.Tunnel {
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		cp.mu.Lock()
+		cp.tunErr = ""
+		cp.mu.Unlock()
+		hp, err := l.forward(ctx, s.ID, func(err error) {
+			cp.mu.Lock()
+			cp.tunErr = "through the agent: " + err.Error()
+			cp.setErr(cp.tunErr)
+			cp.mu.Unlock()
+		})
+		if err != nil {
+			cp.mu.Lock()
+			cp.setErr(err.Error())
+			cp.mu.Unlock()
+			return
+		}
+		conn = hp + " " + conn
+	}
+	args := []string{"capture", "--json", "--conn", conn}
 	for _, t := range s.Tables {
 		args = append(args, "--table", t)
 	}
@@ -260,6 +286,8 @@ func (cp *capture) runOnce(l *Local) {
 			if strings.HasPrefix(l, "capturing changes from") { // the table copy is done
 				cp.st.State = "running"
 				cp.setErr("")
+			} else if cp.tunErr != "" {
+				cp.setErr(cp.tunErr)
 			} else if strings.HasPrefix(l, "oredb: ") {
 				cp.setErr(strings.TrimPrefix(l, "oredb: "))
 			}

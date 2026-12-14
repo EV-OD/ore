@@ -79,13 +79,31 @@ Creating, replacing and deleting agents is recorded in **Activity**, and
 needs the `agent:create` or `agent:delete` permission. People who can add or
 edit connections can choose an agent for them.
 
-## Limits
+## Change capture through an agent
 
-Change capture, `oredb wal-dump` and `oredb mirror` don't work through an
-agent yet: they run in the Ore engine, which connects to the database
-directly.
+Change capture, `oredb wal-dump` and `oredb mirror` work through agents too.
+Turn on **Replication** on the connection, then **Capture** as for any other
+(see [Connections](/docs/hub/connections#replication-connections)). The
+database needs the same setup as without an agent: a user with the
+`REPLICATION` attribute, and a `pg_hba.conf` entry that allows it a
+`replication` connection **from the agent's machine** (often `127.0.0.1`).
+
+oredb runs on the Ore engine, which can't reach agents itself. The Hub keeps
+a tunnel open to the engine, and each connection oredb makes goes engine →
+Hub → agent → database. While the agent is offline, capture shows "the agent
+for this connection is offline" and tries again; changes made in that time
+aren't recorded.
+
+Capture and these tools connect without TLS, as they do without an agent:
+the agent and the database are usually on one machine, and the hop from the
+Hub to the agent is inside the agent's encrypted WebSocket.
 
 ## How it works
+
+The Hub connects to databases behind an agent for the console. For capture
+and the oredb tools, the engine reaches them through a tunnel the Hub keeps
+open to it (`/tunnel` on the engine), so the engine needs no new ports
+either.
 
 The agent opens one WebSocket to `/api/agent/connect` on the Hub, signed in
 with its token. Inside it, the Hub opens one stream per database connection.

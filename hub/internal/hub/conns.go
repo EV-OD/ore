@@ -80,13 +80,23 @@ func (s *Server) attachAgent(c *Conn) {
 	}
 }
 
-// viaAgent refuses oredb tools for connections behind an agent: they run in the engine, which dials directly.
-func (c *Conn) viaAgent() error {
-	if c.AgentID.Valid && c.AgentID.String != "" {
-		return userErr("%s is reached through an agent. Capture, WAL streaming and mirroring don't work through agents yet.", c.Name)
+// tunnelDial answers the engine's tunnel: oredb (capture, wal-dump, mirror)
+// wants the database of connection connID, which is behind an agent. Only
+// replication connections with an agent are reachable this way.
+func (s *Server) tunnelDial(ctx context.Context, connID string) (net.Conn, error) {
+	var org string
+	if s.db.QueryRowContext(ctx, "SELECT organization_id FROM connection WHERE id=? AND agent_id IS NOT NULL AND replication=1", connID).Scan(&org) != nil {
+		return nil, errors.New("no replication connection through an agent with that id")
 	}
-	return nil
+	c, err := s.getConn(ctx, org, connID)
+	if err != nil {
+		return nil, err
+	}
+	return c.dial(ctx, "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)))
 }
+
+// TunnelLoop keeps the engine's tunnel to agents open (see engine/tunnel.go).
+func (s *Server) TunnelLoop(ctx context.Context) { s.engine.ServeTunnel(ctx, s.tunnelDial) }
 
 func (c *Conn) Tables() []string {
 	if !c.CaptureTables.Valid {
@@ -103,9 +113,16 @@ func (s *Server) password(c *Conn) (string, error) {
 }
 
 // oredbConn is the connection string for oredb; the password goes in PGPASSWORD, never on the command line.
+// Behind an agent it has no host or port: the engine adds its tunnel's (see tunnel).
 func (c *Conn) oredbConn() string {
+	if c.tunnel() {
+		return fmt.Sprintf("user=%s dbname=%s", c.Username, c.Database)
+	}
 	return fmt.Sprintf("host=%s port=%d user=%s dbname=%s", c.Host, c.Port, c.Username, c.Database)
 }
+
+// tunnel: oredb on the engine reaches this database through the Hub and the connection's agent.
+func (c *Conn) tunnel() bool { return c.AgentID.Valid && c.AgentID.String != "" }
 
 // public is what the browser may see: no password, and host details only for people who can edit.
 func (c *Conn) public(canEdit bool) map[string]any {
@@ -429,9 +446,6 @@ func (s *Server) handleSetCapture(r *http.Request, c *OrgCtx) (any, error) {
 		return nil, userErr("At most 50 tables.")
 	}
 	if len(tables) > 0 {
-		if err := conn.viaAgent(); err != nil {
-			return nil, err
-		}
 		if !conn.Replication {
 			return nil, userErr("Turn on Replication for this connection first: capture streams WAL from it.")
 		}
@@ -496,10 +510,10 @@ func (s *Server) syncCaptures() error {
 	specs := []engine.CaptureSpec{}
 	for _, c := range conns {
 		pw, err := s.password(c)
-		if err != nil || len(c.Tables()) == 0 || c.viaAgent() != nil {
+		if err != nil || len(c.Tables()) == 0 {
 			continue // a password sealed with another key: the connection needs saving again
 		}
-		specs = append(specs, engine.CaptureSpec{ID: c.ID, Store: c.OrgID, Conn: c.oredbConn(), Password: pw, Tables: c.Tables(), Snapshot: c.CaptureSnapshot})
+		specs = append(specs, engine.CaptureSpec{ID: c.ID, Store: c.OrgID, Conn: c.oredbConn(), Password: pw, Tables: c.Tables(), Snapshot: c.CaptureSnapshot, Tunnel: c.tunnel()})
 	}
 	_, err = s.engine.SetCaptures(ctx, specs)
 	return err

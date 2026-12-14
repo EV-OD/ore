@@ -682,15 +682,15 @@ func (s *Server) handleOredb(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := conn.viaAgent(); err != nil {
-		writeErr(w, err)
-		return
-	}
 	if !conn.Replication {
 		writeErr(w, forbidden("%s is not marked as accepting replication connections. An admin can enable it in Environments.", conn.Name))
 		return
 	}
-	args := []string{cmd, "--conn", conn.oredbConn()}
+	connStr := conn.oredbConn()
+	if conn.tunnel() {
+		connStr = "{tunnel} " + connStr
+	}
+	args := []string{cmd, "--conn", connStr}
 	if cmd == "wal-dump" {
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		if limit <= 0 {
@@ -728,6 +728,9 @@ func (s *Server) handleOredb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j := engine.Job{Tool: "oredb", Args: args, TimeoutMs: int64(seconds) * 1000}
+	if conn.tunnel() {
+		j.Tunnel = conn.ID
+	}
 	j.Env.PGPASSWORD = pw
 	text := strings.TrimSpace("oredb " + cmd + " " + strings.Join(args[3:], " "))
 	s.sse(w, r, j, []string{fmt.Sprintf("%s  on %s (stops after %ds or when you press Stop)", text, conn.Name, seconds)}, func(d engine.Done) {

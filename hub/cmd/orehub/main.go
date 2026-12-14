@@ -132,6 +132,7 @@ func serve() error {
 	s := hub.New(hub.Config{DB: db, Sealer: sealer, Engine: eng, UI: web.FS(), SecureCookies: strings.HasPrefix(pub, "https://"), OreHome: oreHome()})
 	go s.CaptureLoop(ctx)
 	go s.SQLSessionLoop(ctx)
+	go s.TunnelLoop(ctx)
 	go s.RetentionLoop(ctx)
 	addr := env("HUB_ADDR", net.JoinHostPort(env("HOSTNAME", "127.0.0.1"), env("PORT", "3000")))
 	return listen(ctx, addr, s)

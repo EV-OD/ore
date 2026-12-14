@@ -21,6 +21,7 @@ import (
 //	                 one {"t":"done",...}. Closing the connection kills the process.
 //	PUT  /captures   the full list of change captures to run -> their status
 //	GET  /captures   their status
+//	GET  /tunnel     WebSocket: the Hub's tunnel to databases behind agents (tunnel.go)
 //
 // Every request needs Authorization: Bearer <token>.
 func Handler(l *Local, tok string) http.Handler {
@@ -37,6 +38,8 @@ func Handler(l *Local, tok string) http.Handler {
 			_ = json.NewEncoder(w).Encode(v)
 		}
 		switch {
+		case r.Method == "GET" && r.URL.Path == "/tunnel":
+			l.acceptTunnel(w, r)
 		case r.Method == "GET" && r.URL.Path == "/info":
 			js(200, l.info())
 		case r.URL.Path == "/captures" && r.Method == "GET":

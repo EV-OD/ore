@@ -44,9 +44,12 @@ type Job struct {
 	Env   struct {
 		PGPASSWORD string `json:"PGPASSWORD,omitempty"`
 	} `json:"env"`
-	Sandbox   bool  `json:"sandbox,omitempty"` // no network, writes only to {work}
-	TimeoutMs int64 `json:"timeoutMs"`
-	MaxLines  int   `json:"maxLines,omitempty"` // default 20,000
+	Sandbox bool `json:"sandbox,omitempty"` // no network, writes only to {work}
+	// Tunnel: the Hub connection whose database "{tunnel}" reaches, through
+	// the Hub (see tunnel.go); "{tunnel}" becomes "host=127.0.0.1 port=N"
+	Tunnel    string `json:"tunnel,omitempty"`
+	TimeoutMs int64  `json:"timeoutMs"`
+	MaxLines  int    `json:"maxLines,omitempty"` // default 20,000
 }
 
 type Done struct {
@@ -77,6 +80,9 @@ type Info struct {
 type Client interface {
 	Info(ctx context.Context) (Info, error)
 	Run(ctx context.Context, j Job, emit func(Event)) (Done, error)
+	// ServeTunnel lets jobs and captures with a tunnel reach their databases
+	// through the Hub (connections behind agents), until ctx ends.
+	ServeTunnel(ctx context.Context, dial DialFunc)
 	SetCaptures(ctx context.Context, specs []CaptureSpec) ([]CaptureStatus, error)
 	Captures(ctx context.Context) ([]CaptureStatus, error)
 }
@@ -91,6 +97,7 @@ type Local struct {
 	mu     sync.Mutex
 	queues map[string]*sync.Mutex
 	caps   *captures
+	tun    tunnel
 }
 
 func NewLocal(oreHome, data string) *Local {
@@ -226,7 +233,13 @@ func (l *Local) storeLock(id string) *sync.Mutex {
 
 // Run runs a job and hands each event to emit. It returns when the process
 // has exited and every event was emitted. Cancel ctx to kill it.
-func (l *Local) Run(ctx context.Context, j Job, emit func(Event)) (Done, error) {
+func (l *Local) Run(ctx context.Context, j Job, emitTo func(Event)) (Done, error) {
+	var emu sync.Mutex // the tunnel reports dial errors from its own goroutines
+	emit := func(e Event) {
+		emu.Lock()
+		defer emu.Unlock()
+		emitTo(e)
+	}
 	var bin string
 	switch j.Tool {
 	case "orec":
@@ -284,7 +297,19 @@ func (l *Local) Run(ctx context.Context, j Job, emit func(Event)) (Done, error) 
 			}
 		}
 	}
-	r := strings.NewReplacer("{work}", work, "{std}", filepath.Join(l.OreHome, "std"), "{store}", store)
+	tun := ""
+	if j.Tunnel != "" {
+		if !SafeID(j.Tunnel) && !uuidRe.MatchString(j.Tunnel) {
+			return Done{}, errors.New("bad tunnel id")
+		}
+		fctx, stop := context.WithCancel(ctx)
+		defer stop()
+		var err error
+		if tun, err = l.forward(fctx, j.Tunnel, func(err error) { emit(Event{T: "err", Line: "oredb: " + err.Error()}) }); err != nil {
+			return Done{}, err
+		}
+	}
+	r := strings.NewReplacer("{work}", work, "{std}", filepath.Join(l.OreHome, "std"), "{store}", store, "{tunnel}", tun)
 	args := make([]string, len(j.Args))
 	for i, a := range j.Args {
 		args[i] = r.Replace(a)

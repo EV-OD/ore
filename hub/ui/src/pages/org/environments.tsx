@@ -167,7 +167,7 @@ function Environments({
                           </Button>
                         </>
                       )}
-                      {can.connUpdate && c.replication && !c.agentId && (
+                      {can.connUpdate && c.replication && (
                         <Button variant="ghost" size="sm" onClick={() => setCapturing(c)}>
                           <History /> Capture
                         </Button>
@@ -328,7 +328,7 @@ function ConnDialog({
               checked={v.replication}
               onChange={(b) => setV({ ...v, replication: b })}
               title="Replication"
-              text={`The user has the REPLICATION attribute, so oredb can stream WAL from this server (a standby works).${v.agentId ? " Capture and the oredb tools don't work through an agent yet." : ""}`}
+              text="The user has the REPLICATION attribute, so oredb can stream WAL from this server (a standby works)."
             />
           </div>
           <DialogFooter className="gap-2">
