@@ -1,6 +1,6 @@
 /**
  * Monaco from static files: scripts/copy-monaco.mjs copies monaco-editor's
- * prebuilt AMD build to public/monaco/vs, and the first editor on a page loads
+ * prebuilt AMD build to public/monaco/<version>/vs, and the first editor on a page loads
  * it with its AMD loader. Vite never bundles Monaco; only its types are imported.
  * The AMD build sets up its own workers and CSS. Ore and the asm view use
  * Monarch tokenizers that run on the main thread.
@@ -15,7 +15,8 @@ type AmdRequire = {
   config(c: object): void;
 };
 
-const BASE = "/monaco/vs";
+// versioned, so a browser never runs a cached copy from another build
+const BASE = `/monaco/${__MONACO_VERSION__}/vs`;
 let ready: Promise<Monaco> | null = null;
 
 function script(src: string) {

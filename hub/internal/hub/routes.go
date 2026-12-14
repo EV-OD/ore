@@ -104,7 +104,7 @@ func (s *Server) static() http.Handler {
 		p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if p != "" && p != "index.html" {
 			if st, err := fs.Stat(s.ui, p); err == nil && !st.IsDir() {
-				if strings.HasPrefix(p, "assets/") {
+				if strings.HasPrefix(p, "assets/") || strings.HasPrefix(p, "monaco/") { // hashed or versioned paths
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 				} else {
 					w.Header().Set("Cache-Control", "public, max-age=3600")
