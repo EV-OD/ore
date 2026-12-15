@@ -17,6 +17,33 @@ const FEATURES: [string, string][] = [
   ["Ore IDE", "Completion and hover from the standard library, errors as you type, the generated assembly beside your code, and sandboxed runs on macOS or in QEMU."],
 ];
 
+
+/** One line of Ore followed down to the serial port. The loop is silent and autoplays; the long cut has controls. */
+function Dive() {
+  const [full, setFull] = useState(false);
+  const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return (
+    <section className="mx-auto max-w-6xl px-6 pb-20">
+      <div className="overflow-hidden rounded-xl bg-code shadow-[0_30px_60px_-30px_rgba(20,40,34,0.45)]">
+        {full ? (
+          <video key="full" className="aspect-video w-full" src="/video/ore-dive.mp4" poster="/video/ore-poster.jpg" controls autoPlay playsInline />
+        ) : (
+          <video key="loop" className="aspect-video w-full" poster="/video/ore-poster.jpg" autoPlay={!still} controls={still} muted loop playsInline preload="metadata">
+            <source src="/video/ore-loop.webm" type="video/webm" />
+            <source src="/video/ore-loop.mp4" type="video/mp4" />
+          </video>
+        )}
+      </div>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-1 text-sm text-muted-foreground">
+        <span>One line of Ore, followed down to the instruction, the byte and the character on the serial line. Every frame is real compiler, objdump and QEMU output.</span>
+        <button type="button" onClick={() => setFull(!full)} className="underline underline-offset-4 hover:text-foreground">
+          {full ? "Back to the loop" : "Watch the 30 s version"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
 /** signed in? a plain fetch, so a 401 doesn't redirect to /login like api() does */
 function useSignedIn() {
   const [signedIn, setSignedIn] = useState(false);
@@ -81,6 +108,8 @@ export default function Page() {
           ))}
         </figure>
       </section>
+
+      <Dive />
 
       <section className="border-t bg-card">
         <div className="mx-auto grid max-w-6xl gap-x-12 gap-y-10 px-6 py-16 md:grid-cols-3">
