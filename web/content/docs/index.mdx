@@ -11,7 +11,7 @@ build on each other.
 | **Ore** | A small systems language one step above assembly. The compiler, `orec`, turns the same source into a bare-metal x86-64 kernel, a bare-metal AArch64 kernel or a native macOS arm64 program. | Working on all three targets |
 | **oredb** | A Rust library and CLI. It keeps live copies of PostgreSQL tables by reading a standby's physical WAL, and it has an event store for logs. | WAL mirror and event store built |
 | **Assay** | A pipe query language for logs, events and mirrored tables, run by oredb. | Parser and `explain` built; queries don't run yet |
-| **Ore Hub** | A web app that puts these tools behind organizations, roles and an audit log: a SQL and oredb console, log search, and an Ore IDE. | Runs locally |
+| **Ore Hub** | A web app that puts these tools behind organizations, roles and an audit log: a SQL IDE and oredb console, log search, live change capture, agents for private databases, and an Ore IDE. | Deployed: one Go server plus an engine |
 
 ## How they fit together
 
@@ -22,9 +22,11 @@ build on each other.
   query language that will run on it.
 - Ore Hub runs the `orec` and `oredb` binaries for you. It stores database
   passwords encrypted, checks permissions, and records what each person ran.
+  Its change capture runs `oredb capture` on a connection and stores every
+  committed change in the organization's log store.
 
 <Cards>
-  <Card title="Ore Hub" href="/docs/hub" description="Organizations, roles, connections, the console, log search and the IDE." />
+  <Card title="Ore Hub" href="/docs/hub" description="Organizations, roles, connections, agents, the console, log search and the IDE." />
   <Card title="Ore language" href="/docs/ore" description="Registers, memory, control flow, targets, the standard library and orec." />
   <Card title="oredb" href="/docs/oredb" description="The physical-WAL table mirror, the event store and the CLI." />
   <Card title="Assay" href="/docs/assay" description="The query language: syntax and explain output." />

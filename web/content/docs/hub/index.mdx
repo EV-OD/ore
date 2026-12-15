@@ -3,19 +3,24 @@ title: Ore Hub
 description: A web app for running SQL, oredb, log searches and Ore programs, shared by an organization.
 ---
 
-Ore Hub is a Next.js app that wraps the `orec` and `oredb` binaries. People
-sign in, pick an organization, and work with that organization's database
+Ore Hub is a web app around the `orec` and `oredb` binaries. People sign
+in, pick an organization, and work with that organization's database
 connections, log store and Ore files. Ore Hub keeps the passwords and checks
-permissions. Nobody needs a database password or a shell on the server.
+permissions, so nobody needs a database password or a shell on the server.
+
+It is one Go program, `orehub`, with its data in SQLite. A second copy,
+`orehub engine`, can run the jobs on another machine, and `orehub agent`
+lets it reach databases on private networks. See [Install](/docs/hub/install).
 
 ## What you can do
 
 | Area | What it does | Page |
 |---|---|---|
-| Console | A psql-style terminal and a SQL editor against a saved connection. The terminal also runs `oredb wal-dump`, `oredb mirror` and `oredb explain`. | [Console](/docs/hub/console) |
-| Logs | Search the organization's event store by time, labels, words and fields. Send events over HTTP with ingest keys. | [Logs](/docs/hub/logs) |
+| Console | A SQL IDE (query tabs, schema browser, autocompletion, explain plans, real transactions) and a psql-style terminal against a saved connection. The terminal also runs `oredb wal-dump`, `oredb mirror` and `oredb explain`. | [Console](/docs/hub/console) |
+| Logs | Search the organization's event store by time, labels, words and fields. Send events over HTTP with ingest keys, or record a database's changes with change capture. | [Logs](/docs/hub/logs) |
 | Ore IDE | Edit Ore files, see compile errors as you type, view the assembly, and run programs in a sandbox. | [Ore IDE](/docs/hub/ide) |
-| Environments | Group database connections and say which ones are read-only or accept replication. | [Connections](/docs/hub/connections) |
+| Environments | Group database connections, say which ones are read-only or accept replication, and turn on change capture. | [Connections](/docs/hub/connections) |
+| Agents | Reach databases on a private network or your laptop, without opening a port to them. | [Agents](/docs/hub/agents) |
 | Members, roles, activity | Add people, give them built-in or custom roles, and read the audit log. | [Organizations and permissions](/docs/hub/organizations-and-permissions) |
 
 ## Who manages what
@@ -37,11 +42,12 @@ organization admin adding a member, or by the setup page.
 ## Each organization gets
 
 - its own environments and connections, with passwords encrypted at rest;
-- its own log store, an oredb event store in `HUB_DATA/orgs/<organization id>/logs`;
+- its own log store, an oredb event store in `HUB_DATA/orgs/<organization id>/logs` on the engine;
+- its own agents;
 - its own Ore files, stored in Ore Hub's database;
 - its own activity log.
 
 <Cards>
-  <Card title="Install" href="/docs/hub/install" description="Run Ore Hub on your machine." />
+  <Card title="Install" href="/docs/hub/install" description="Run Ore Hub on your machine, in Docker, or on two servers." />
   <Card title="Organizations and permissions" href="/docs/hub/organizations-and-permissions" description="Users, organizations, roles and the audit log." />
 </Cards>

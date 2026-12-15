@@ -6,6 +6,7 @@ description: Every oredb command and flag, with real output.
 ```text
 oredb wal-dump --conn "..." [--start X/Y] [--limit N]
 oredb mirror   --conn "..." --table schema.name [--table ...]
+oredb capture  --conn "..." --table schema.name [--table ...] (--dir D | --json) [--snapshot]
 oredb assay explain '<query>' | -
 oredb store gen     --dir D --rows N [--threads 4] [--streams 200] [--hours 24] [--batch 10000]
 oredb store stats   --dir D [--json]
@@ -77,6 +78,39 @@ you stop it.
 ```
 
 See [The WAL mirror](/docs/oredb/wal-mirror) for how it works.
+
+## capture
+
+Mirrors tables like `mirror`, but turns every committed row change into an
+event, either stored in an [event store](/docs/oredb/event-store) or printed
+as JSON lines. Runs until you stop it. This is what Ore Hub's
+[change capture](/docs/hub/connections#change-capture) runs.
+
+| Flag | Meaning |
+|---|---|
+| `--conn` | The server (default: the test standby). |
+| `--table schema.name` | A table to capture. Repeat for more tables. At least one is required. |
+| `--dir D` | Store the events in the store at `D`. Prints one JSON line per stored batch: `stored`, `total`, `lsn`, `commit_time`. |
+| `--json` | Print each event as a JSON line instead. Give `--dir` or `--json`, not both. |
+| `--snapshot` | Also store every row of the starting copy, as `op=snapshot`. |
+
+Each event is one changed row:
+
+- time: the transaction's commit time;
+- labels: `source=pg`, `db`, `table` and `op` (`insert`, `update`,
+  `delete` or `snapshot`);
+- message: the same line `mirror` prints;
+- fields: `key`, `lsn`, `xid`, `new.<column>` and `old.<column>` (NULLs
+  left out), and for updates `changed`, the changed columns.
+
+Each run also stores one `op=start` event saying where it began. Changes
+made while no capture runs are not recorded: a new run starts from a fresh
+copy of the tables at the current WAL position.
+
+```bash title="Terminal"
+oredb capture --conn "host=127.0.0.1 port=54322 user=oredb dbname=oredb" \
+  --table public.orders --dir ./events
+```
 
 ## assay explain
 

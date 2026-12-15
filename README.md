@@ -630,6 +630,16 @@ Build it once with `cd oredb && cargo build --release`. The binding links
 where `{ore}` in a `link` argument is the Ore installation folder.
 `oredb/README.md` explains how it works and how it is tested.
 
+## Ore Hub
+
+`hub/` is a web app around `orec` and `oredb` for teams: organizations and
+roles, PostgreSQL connections with a SQL IDE and a psql-style console, live
+change capture into a searchable log store, agents that reach databases on
+private networks, and an Ore IDE that builds and runs programs in a sandbox.
+It is one Go binary, `orehub`, with its data in SQLite. `hub/README.md` says
+how to run it; its docs (also served at `/docs` in the Hub) are in
+`web/content/docs/hub/`.
+
 ## Target-specific code
 
 ```rust
@@ -740,6 +750,9 @@ std/gui.ore         native macOS GUI: windows, buttons, fields, progress bars (A
 std/dom.ore         the DOM behind .oml: nodes, layout, bindings, events
 std/pgmirror.ore    live PostgreSQL tables via oredb (macOS)
 oredb/              Rust: physical-WAL table mirror for PostgreSQL 16
+hub/                Ore Hub: Go server (orehub) + Preact UI in hub/ui
+web/content/docs/   the docs for Ore, oredb, Assay and the Hub (shown at /docs)
+web/                the old Next.js Hub, replaced by hub/
 src/oml.rs          OML markup -> Ore translator (runs inside the preprocessor)
 examples/oml/       app.oml + TaskItem.oml + logic.ore
 tests/hosted/       macOS-only programs: syscalls, threads

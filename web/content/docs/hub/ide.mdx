@@ -17,7 +17,8 @@ workspace.
 - The **entry file** (marked with a star) is the one `orec` compiles; it
   should contain `fn main() -> u64`. A new workspace starts with
   `main.ore` as the entry. Click the star icon on another file to make it
-  the entry.
+  the entry for this visit; after a reload the entry is `main.ore` again
+  (or the first file).
 - Rename and delete files from their row. Deleting can't be undone, and the
   last file can't be deleted.
 - **Examples** lists the `.ore` files in the Ore repository's `examples/`
@@ -73,6 +74,7 @@ can build; the first is the default:
 | Target | Runs as |
 |---|---|
 | Linux x86-64 (native) | `x86-linux`: a native program on a Linux x86-64 engine |
+| Linux AArch64 (native) | `arm-linux`: a native program on a Linux arm64 engine |
 | macOS arm64 (native) | `arm-macos`: a native program on a Mac engine |
 | AArch64 bare metal (QEMU) | `arm`: a kernel in `qemu-system-aarch64` |
 | x86-64 bare metal (QEMU) | `x86`: a kernel in `qemu-system-x86_64` |
@@ -84,22 +86,30 @@ can build; the first is the default:
 
 ### The sandbox
 
-Programs run on the Ore engine machine, so the engine restricts them:
+Programs run on the Ore engine machine (the Hub's own machine without
+`ENGINE_URL`), so the engine restricts **Run**. Checking, the assembly view
+and the expanded view only compile, and run `orec` without a sandbox.
 
 - On Linux, `orec` runs under [bubblewrap](https://github.com/containers/bubblewrap):
-  a read-only view of the system, a private `/tmp`, an empty `/home`, the
-  engine's data hidden, no network, its own process tree, and no
-  capabilities. `prlimit` caps processes, file size and CPU time.
+  a read-only view of the system, a private `/tmp`, an empty `/home` and
+  `/root`, the engine's data and the Hub's source hidden, no network, its
+  own process tree, and no capabilities. `HOME` and `TMPDIR` point at the
+  build folder. `prlimit` caps it at 200 processes, 64 MB per file, 30
+  seconds of CPU and 256 open files.
   On Ubuntu 24.04 bubblewrap needs an AppArmor profile that allows it user
   namespaces (see [Install](/docs/hub/install)).
 - On macOS, `orec` runs under `sandbox-exec` with a profile that denies
   network access (Unix sockets are allowed), allows writes only to the
-  build directory and the system temp folders, and denies reading Ore
-  Hub's own folder.
+  build directory and the system temp folders, and denies reading the
+  engine's data folder (every organization's logs) and `ORE_HOME/hub`.
 - `orec` stops the program after **10 seconds** (`--timeout 10`), and Ore
   Hub kills the whole run, including the build, after **30 seconds**.
-- On an engine without either, Run is refused unless the operator
-  sets `ORE_RUN_UNSANDBOXED=1`.
+- The engine looks for `/usr/bin/bwrap` (with `/usr/bin/prlimit`) or
+  `/usr/bin/sandbox-exec`. On an engine without either, Run is refused
+  ("The engine has no sandbox") unless the operator sets
+  `ORE_RUN_UNSANDBOXED=1`.
+- If the engine can't be reached, the page says "The Ore engine is
+  unavailable".
 
 Interactive programs (`std/ui.ore`, `std/gui.ore`) can't take keyboard
 input here, and a window opened by `std/gui.ore` would open on the server.

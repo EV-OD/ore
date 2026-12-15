@@ -20,8 +20,10 @@ Super admins manage the whole site at **Users & organizations**
   person who administers it. That person becomes the organization's `owner`.
   The address is derived from the name if you leave it empty, and must be unused;
 - delete an organization, here or from its **Settings** page. This removes
-  its members, environments, connections, roles, saved searches and Ore
-  files from Ore Hub. Its log files on disk are left for you to remove.
+  its members, environments, connections, agents, ingest keys, roles,
+  saved searches, Ore files and activity from Ore Hub, and stops its change
+  capture. Its log files on the engine (`HUB_DATA/orgs/<id>/logs`) are left
+  for you to remove.
 
 A super admin opens any organization at `/app/o/<slug>` with every
 permission, whether or not they are a member.
@@ -43,8 +45,8 @@ Rules that Ore Hub enforces:
 - Only an owner (or a super admin) can give someone the `owner` role or
   change an owner's roles.
 - Only a super admin can remove an owner.
-- You can't remove yourself, and you can't take away your own `owner` or
-  `admin` role. Ask another admin.
+- You can't remove yourself, and your own roles must keep `owner` or
+  `admin` (an owner can step down to admin). Ask another admin.
 
 ## Built-in roles
 
@@ -120,11 +122,11 @@ people with `member:update` or `organization:update`.
 
 | Kind | Recorded when |
 |---|---|
-| `sql` | A SQL statement runs in the console: the text, the connection, row count, time, and the error if it failed. |
+| `sql` | A script runs in the console (one entry per run, not per statement): the text, the connection, row count, time, and the error if it failed. |
 | `oredb` | An `oredb wal-dump` or `oredb mirror` session ends: the command, the connection, lines printed and duration. |
 | `logs` | Someone searches the logs: the filters and the number of matches. |
 | `ore` | Someone runs an Ore program: the `orec run` command, exit status and time. |
-| `admin` | Someone adds or removes a member, changes roles, or creates or edits a custom role. |
+| `admin` | Someone adds or removes a member, changes roles, creates or edits a custom role, or creates an agent, replaces its token or deletes it. |
 
 Failed entries are shown in red. Filter by kind with the buttons at the top.
 The page shows 100 entries at a time; **Older** loads the next 100.

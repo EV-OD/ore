@@ -1,18 +1,24 @@
 ---
 title: Install Ore Hub
-description: Run Ore Hub locally with its own PostgreSQL database and the orec and oredb binaries.
+description: Run Ore Hub on your machine, in Docker, or on two servers in production.
 ---
 
-Ore Hub lives in `web/` inside the Ore repository. It needs three things
-besides Node.js and pnpm:
+Ore Hub is one Go binary, `orehub`, in `hub/` inside the Ore repository. It
+serves the API and the web UI (a Preact app built into the binary) and keeps
+its own data in one SQLite file. It runs Ore and oredb jobs with the `orec`
+and `oredb` release binaries.
 
-- a PostgreSQL server for its own data (users, organizations, connections,
-  files, activity). `dev/db.sh` starts one from Homebrew's `postgresql@16`;
-- the `orec` release binary, for the IDE;
-- the `oredb` release binary, for the console's oredb commands and for log
-  search and ingest.
+```text
+orehub serve          the Hub (API and UI)
+orehub engine         runs orec and oredb jobs for a Hub on another machine
+orehub agent          lets the Hub reach databases on a private network (see Agents)
+orehub create-admin   creates a super admin from the command line
+orehub import-pg      copies the data of the old Next.js Hub into SQLite
+```
 
-## Steps
+## Run it on your machine
+
+You need Go 1.27 or newer, Node.js 20+ with pnpm, and Rust.
 
 <Steps>
 <Step>
@@ -32,158 +38,161 @@ needed to run the bare-metal targets.
 </Step>
 <Step>
 
-### Start the database
+### Start the Hub
 
 ```bash title="Terminal"
-cd web
+cd hub
+CONNECTION_KEY=$(openssl rand -base64 32) ORE_HOME=.. PORT=3100 go run ./cmd/orehub serve
+```
+
+`CONNECTION_KEY` encrypts saved database passwords. Generate it once and
+keep it: with a different key, saved passwords can't be decrypted. Put it
+in your shell profile or a `.env` file you source.
+
+Without `ENGINE_URL`, the Hub runs jobs in its own process, using
+`$ORE_HOME/target/release/orec` and `$ORE_HOME/oredb/target/release/oredb`.
+
+</Step>
+<Step>
+
+### Start the UI
+
+In a second terminal:
+
+```bash title="Terminal"
+cd hub/ui
 pnpm install
-dev/db.sh start
-```
-
-```text
-Ore Hub database on 127.0.0.1:54400 (postgres://orehub:orehub@127.0.0.1:54400/orehub)
-```
-
-The first `start` runs `initdb` in `web/.pgdata`, then creates the `orehub`
-role and database. `dev/db.sh stop`, `status` and `psql` do what their names
-say. `pnpm db:start` runs the same script. To use another PostgreSQL build,
-set `PGVER` (default `16`) or `PGBIN`. To use another port, set `HUB_PGPORT`
-(default `54400`).
-
-</Step>
-<Step>
-
-### Create `.env.local`
-
-```bash title="Terminal"
-cp .env.example .env.local
-openssl rand -base64 32   # once for BETTER_AUTH_SECRET
-openssl rand -base64 32   # once for CONNECTION_KEY
-```
-
-```bash title=".env.local"
-DATABASE_URL=postgres://orehub:orehub@127.0.0.1:54400/orehub
-BETTER_AUTH_SECRET=generate-with-openssl-rand-base64-32
-BETTER_AUTH_URL=http://localhost:3000
-CONNECTION_KEY=generate-with-openssl-rand-base64-32
-ORE_HOME=/path/to/ore
-HUB_DATA=/path/to/ore/web/.data
-```
-
-| Variable | Meaning |
-|---|---|
-| `DATABASE_URL` | Ore Hub's own database. |
-| `BETTER_AUTH_SECRET` | Signs sessions. |
-| `BETTER_AUTH_URL` | The address people use to open Ore Hub. |
-| `CONNECTION_KEY` | 32 bytes, base64. Encrypts saved database passwords with AES-256-GCM. If you change it, saved passwords can't be decrypted. |
-| `ORE_HOME` | The Ore repository. Ore Hub finds `std/`, `examples/`, `target/release/orec` and `oredb/target/release/oredb` there. Defaults to the parent of the folder Ore Hub runs in. |
-| `HUB_DATA` | Where each organization's log store lives. Defaults to `web/.data`. |
-
-You can also set `OREC_BIN` and `OREDB_BIN` to point at the binaries
-directly, and `ORE_RUN_UNSANDBOXED=1` to allow running Ore programs on a
-server without macOS `sandbox-exec` (see [Ore IDE](/docs/hub/ide#the-sandbox)).
-
-</Step>
-<Step>
-
-### Create the tables
-
-```bash title="Terminal"
-pnpm db:push
-```
-
-This runs `drizzle-kit push --force` against `DATABASE_URL`.
-
-</Step>
-<Step>
-
-### Load demo data (optional)
-
-```bash title="Terminal"
-pnpm seed
-```
-
-The seed script creates:
-
-- a super admin, `admin@orehub.test`;
-- an organization **Acme** (`/app/o/acme`) with `ada@acme.test` as its
-  `owner` and `max@acme.test` as a `member`;
-- an environment `local` with two read-only connections to oredb's test
-  cluster: `pg16 primary` (port 54321) and `pg16 standby` (port 54322, replication allowed);
-- 200,000 generated log events over the last 6 hours in 40 streams, in Acme's log store.
-
-Passwords are generated and written to `web/.dev-accounts`, which is
-gitignored. Running the seed again does nothing if the data exists.
-
-The connections only work while the test cluster runs:
-
-```bash title="Terminal"
-../oredb/testenv/pg.sh up
-```
-
-</Step>
-<Step>
-
-### Start Ore Hub
-
-```bash title="Terminal"
 pnpm dev
 ```
 
-Open `http://localhost:3000`. If you skipped the seed, there are no
-accounts yet, so `/login` sends you to `/setup`. The account you create
-there (password at least 8 characters) becomes the super admin. After that,
-`/setup` redirects to `/login`.
+Open `http://localhost:5173`. Vite reloads the UI as you edit it and
+passes `/api` to the Hub on port 3100.
+
+There are no accounts yet, so the login page sends you to `/setup`. The
+account you create there (password at least 8 characters) becomes the super
+admin. After that, `/setup` is closed.
 
 </Step>
 </Steps>
 
-## Other scripts
+To serve the built UI from the binary instead, run `pnpm build` in
+`hub/ui`, then `go build -o orehub ./cmd/orehub` in `hub`. The build
+copies Monaco (the editor) into the UI and fails if any of it is missing.
 
-| Script | Runs |
+### A test database
+
+`oredb/testenv/pg.sh up` starts a PostgreSQL 16 primary on port 54321 and a
+standby on 54322 (user `oredb`, password `oredb`, database `oredb`, with
+replication allowed). Add them in **Environments** to try the console,
+change capture and the WAL tools.
+
+### Tests
+
+```bash title="Terminal"
+cd hub && go test ./...
+cd hub/ui && pnpm typecheck
+```
+
+The SQL console, agent and change-capture tests also need a PostgreSQL
+where the user may create tables and stream WAL. Without it they are
+skipped:
+
+```bash title="Terminal"
+OREHUB_TEST_PG="host=127.0.0.1 port=54321 user=oredb password=oredb dbname=oredb" go test ./...
+```
+
+## Try it in Docker
+
+```bash title="Terminal"
+docker compose -f hub/compose.yaml up --build
+```
+
+This runs the Hub, a separate engine, and a PostgreSQL primary and standby,
+split the same way as production. Open `http://localhost:8080` and create
+the super admin. Then add a connection to the standby: host `pg-standby`,
+port 5432, database `shop`, user `oredb`, password `oredb`, SSL `disable`,
+Replication on. Writes go to `pg-primary` with the same credentials.
+
+## Settings
+
+| Variable | Meaning |
 |---|---|
-| `pnpm build` / `pnpm start` | `next build` / `next start` |
-| `pnpm typecheck` | `tsc --noEmit` |
-| `pnpm lint` | `eslint` |
+| `CONNECTION_KEY` | 32 bytes, base64. Encrypts saved database passwords with AES-256-GCM. Required. |
+| `HUB_DATA` | The data folder (default `./.data`): `hub.db`, and the log stores when jobs run in the Hub's process. |
+| `HUB_DB` | The SQLite file (default `$HUB_DATA/hub.db`). |
+| `ORE_HOME` | The Ore repository: `std/`, `examples/` and the built tools (default `..`). |
+| `OREC_BIN`, `OREDB_BIN` | The binaries, if they aren't in `ORE_HOME`. |
+| `ENGINE_URL`, `ENGINE_TOKEN` | Send jobs to an engine on another machine (below). |
+| `PUBLIC_URL` | The address people use. An `https://` address marks the session cookie Secure. |
+| `HOSTNAME`, `PORT` | Where `orehub serve` listens (default `127.0.0.1:3000`). |
+| `ORE_RUN_UNSANDBOXED` | `1` lets Ore programs run without a sandbox. Only for a machine you trust; see [Ore IDE](/docs/hub/ide#the-sandbox). |
 
-## Production: website and engine on two machines
+To create a super admin without the `/setup` page:
 
-Ore Hub splits into two parts:
+```bash title="Terminal"
+orehub create-admin --email you@example.com
+```
 
-- **the website**: the Next.js app and its PostgreSQL database;
-- **the Ore engine**: a small service that runs every `orec` and `oredb`
-  job (Ore builds and runs, log searches, ingest, WAL streams) and keeps
-  each organization's log store.
+It prints a generated password. `--if-none` does nothing if any account
+exists, for install scripts.
 
-Without `ENGINE_URL`, the website runs jobs itself, which is how
-development works. With `ENGINE_URL` and `ENGINE_TOKEN` set, it sends them
-to the engine over a private network. The engine answers only requests
-carrying the same token, so listen on a private address such as a
-WireGuard interface.
+## Production: the Hub and the engine on two machines
 
-`web/deploy/` has a setup script for each machine (Ubuntu 24.04):
+Ore Hub splits into two services:
 
-```bash
-# engine machine: needs Rust (rustup), build-essential, clang, lld, llvm,
-# bubblewrap, qemu-system-x86, qemu-system-arm and Node.js 18+
-ENGINE_LISTEN=10.99.0.1:7700 ENGINE_TOKEN=... bash setup-engine.sh
+- **the Hub** (`orehub serve`): the website, the API and the SQLite
+  database;
+- **the Ore engine** (`orehub engine`): runs every `orec` and `oredb` job
+  (Ore builds and runs, log searches and ingest, change capture, WAL
+  streams) and keeps each organization's log store.
 
-# website machine: needs Node.js 20+, pnpm and PostgreSQL 16
-ENGINE_URL=http://10.99.0.1:7700 ENGINE_TOKEN=... \
+With `ENGINE_URL` and `ENGINE_TOKEN` set, the Hub sends jobs to the engine.
+The engine answers only requests that carry the same token, so let it
+listen on a private address such as a WireGuard interface. The Hub also
+keeps a tunnel open to the engine, so capture and the oredb tools can reach
+databases behind [agents](/docs/hub/agents); the engine needs no other
+ports.
+
+`hub/deploy/` has a setup script for each machine (Ubuntu 24.04). Ore Hub is
+on the `linux-engine` branch, so pass `BRANCH=linux-engine`:
+
+```bash title="Engine machine"
+# needs Rust (rustup), build-essential, clang, lld, llvm and qemu-system-x86/arm
+BRANCH=linux-engine ENGINE_LISTEN=10.99.0.1:7700 ENGINE_TOKEN=... bash setup-engine.sh
+```
+
+```bash title="Hub machine"
+# needs Node.js 20+ and pnpm; installs Go itself
+BRANCH=linux-engine ENGINE_URL=http://10.99.0.1:7700 ENGINE_TOKEN=... \
 PUBLIC_URL=https://ore.example.com ADMIN_EMAIL=admin@example.com bash setup-hub.sh
 ```
 
-`setup-hub.sh` generates the database password and the auth and encryption
-keys into `/etc/ore-hub/env` (readable by root only). It builds the app and
-starts it as the `ore-hub` systemd service on port 3000. It then creates
-the first super admin and writes its password to
-`/etc/ore-hub/first-admin.txt`, so nobody else can claim the empty site
-through `/setup`.
+`setup-engine.sh` builds orec, oredb and orehub and runs `orehub engine` as
+the `ore-engine` systemd service, as user `oreengine`, with its data in
+`/var/lib/ore-engine/data`. It installs bubblewrap, which runs Ore programs.
 
-On Ubuntu 24.04, unprivileged programs may not create user namespaces, and
+`setup-hub.sh` builds the UI and the binary (about a minute), writes the
+settings to `/etc/ore-hub/env` (readable by root only, with a generated
+`CONNECTION_KEY`), and runs `orehub serve` as the `ore-hub` systemd service
+on port 3000, with its data in `/var/lib/ore-hub/data`. With
+`ADMIN_EMAIL=...` it also creates the first super admin and writes its
+password to `/etc/ore-hub/first-admin.txt`, so nobody else can claim the
+empty site through `/setup`. Running either
+script again updates that machine and keeps the existing settings. Both
+take `BUILT=<checkout>` to install binaries already built elsewhere from
+the same commit.
+
+Moving from the old Next.js Hub: on its first run, `setup-hub.sh` imports
+the old PostgreSQL data (`DATABASE_URL` in `/etc/ore-hub/env`) with
+`orehub import-pg`. Keep the same `CONNECTION_KEY`, so saved passwords
+still open.
+
+### Sandboxing on Ubuntu 24.04
+
+Unprivileged programs may not create user namespaces on Ubuntu 24.04, and
 bubblewrap needs them. Allow bubblewrap alone:
 
-```bash
+```bash title="Engine machine"
 sudo tee /etc/apparmor.d/bwrap <<'P'
 abi <abi/4.0>,
 include <tunables/global>
@@ -195,5 +204,34 @@ P
 sudo apparmor_parser -r /etc/apparmor.d/bwrap
 ```
 
-Put the website behind HTTPS, for example with a Cloudflare tunnel to port
-3000, and set `PUBLIC_URL` to that address.
+### HTTPS
+
+Put the Hub behind HTTPS, for example with a Cloudflare tunnel to port
+3000, and set `PUBLIC_URL` to that address. The UI's scripts and the editor
+are served from versioned paths with long cache lifetimes, so a CDN cache
+never serves an old copy after a deploy.
+
+### Deploying on every push
+
+`.github/workflows/deploy-hub.yml` deploys the Hub on every push to
+`linux-engine` that changes `hub/` or the docs. It runs no tests. GitHub
+Actions builds the UI and the binary and sends it over SSH to
+`hub/deploy/hub-deploy.sh` on the Hub machine. That script installs it,
+restarts the Hub, and puts the previous binary back if the Hub doesn't
+answer within 30 seconds. You can also start it from the Actions tab (Run
+workflow).
+
+Set it up once:
+
+1. On the Hub machine, run
+   `DEPLOY_PUBKEY="ssh-ed25519 AAAA..." bash hub/deploy/setup-cd.sh` as root,
+   with the public half of a new SSH key. It creates the `oredeploy` user, which can
+   do nothing but send a commit and its binary to `hub-deploy.sh`.
+2. In the GitHub repository, add the secrets `DEPLOY_HOST`,
+   `DEPLOY_SSH_KEY` (the private half) and `DEPLOY_KNOWN_HOSTS` (the Hub
+   machine's host key).
+
+The engine isn't deployed this way. Update it by running
+`setup-engine.sh` again on the engine machine. A Hub newer than its engine
+keeps working, but capture and the oredb tools can't reach databases behind
+agents until the engine is updated.

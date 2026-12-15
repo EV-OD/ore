@@ -83,7 +83,7 @@ edit connections can choose an agent for them.
 
 Change capture, `oredb wal-dump` and `oredb mirror` work through agents too.
 Turn on **Replication** on the connection, then **Capture** as for any other
-(see [Connections](/docs/hub/connections#replication-connections)). The
+(see [Change capture](/docs/hub/connections#change-capture)). The
 database needs the same setup as without an agent: a user with the
 `REPLICATION` attribute, and a `pg_hba.conf` entry that allows it a
 `replication` connection **from the agent's machine** (often `127.0.0.1`).

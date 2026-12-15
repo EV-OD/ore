@@ -22,14 +22,14 @@ People with `connection:create` add a connection to an environment:
 | Field | Notes |
 |---|---|
 | Name | Shown in the console's connection list, e.g. `orders primary`. |
-| Host, Port | Letters, digits, dots, dashes, colons and brackets. |
+| Host, Port | Letters, digits, dots, dashes, underscores, colons and brackets. |
 | Database, User | No spaces or quotes. |
 | Password | Optional. When you edit a connection, leave it empty to keep the saved one. |
-| SSL | `disable`, `prefer`, `require` or `verify-full`. Ore Hub's SQL client connects without TLS for `disable` and `prefer`, with TLS but no certificate check for `require`, and with a certificate check for `verify-full`. |
+| SSL | `disable`, `prefer`, `require` or `verify-full`. As in libpq: `disable` never uses TLS, `prefer` tries TLS and falls back to plain, `require` uses TLS without checking the certificate, and `verify-full` checks the certificate and host name. oredb (capture and the WAL tools) always connects without TLS. |
 | Read-only | On by default. |
 | Replication | Off by default. |
 
-**Test** connects and reports the server version, whether it is a standby,
+**Test** connects (giving up after 15 seconds) and reports the server version, whether it is a standby,
 its `wal_level` and how long the connection took. You can test before saving.
 
 For a database Ore Hub can't reach itself, such as one on a laptop or in a
@@ -44,11 +44,12 @@ private network, choose an agent under **Reach the database**. See
   `v1.<iv>.<tag>.<ciphertext>`.
 - The password is **never sent to the browser**. Pages only learn whether a
   connection has a password.
-- For SQL, the server decrypts it and connects with the `pg` driver.
+- For SQL, the server decrypts it and connects with the Go `pgx` driver.
 - For `oredb wal-dump` and `oredb mirror`, the server passes the password to
   oredb in the `PGPASSWORD` environment variable. The connection string on
-  oredb's command line has host, port, user and database only, so the
-  password doesn't appear in the process list. oredb, like libpq, reads
+  oredb's command line has host, port, user and database only (user and
+  database only for a connection behind an agent), so the password doesn't
+  appear in the process list. oredb, like libpq, reads
   `PGPASSWORD` when the connection string has no password.
 
 ## Read-only connections
@@ -78,11 +79,63 @@ works, and is the usual choice: oredb reads WAL from it and re-reads changed
 pages from it, so the primary does no extra work. See
 [The WAL mirror](/docs/oredb/wal-mirror).
 
+## Change capture
+
+Change capture stores every committed insert, update and delete in chosen
+tables in the organization's [logs](/docs/hub/logs), with its commit time
+and the old and new values. It runs all the time on the Ore engine, whether
+or not anyone has the Hub open.
+
+To turn it on, you need `connection:update`:
+
+1. Turn on **Replication** for the connection (above).
+2. Click **Capture** on the connection and list the tables, one
+   `schema.table` per line (at most 50).
+3. Click **Turn on capture**.
+
+Before saving, Ore Hub checks that the user has the `REPLICATION` attribute
+(`ALTER ROLE ... REPLICATION`) and can read each table
+(`GRANT SELECT ON ... TO ...`). The error tells you which grant is missing.
+
+Under the connection, a line shows the capture's state: starting (copying
+the tables), running with the number of changes stored and the time of the
+last commit, or stopped with the reason and when it tries again. It retries
+after 5 seconds, then 15 seconds, 1 minute and every 5 minutes. **View
+changes** opens the Logs page with `{source=pg, db=<database>}`.
+
+Each changed row becomes one event:
+
+| Part | Value |
+|---|---|
+| Time | The transaction's commit time. |
+| Labels | `source=pg`, `db`, `table` (like `public.orders`) and `op`: `insert`, `update`, `delete` or `snapshot`. |
+| Message | The change as `oredb mirror` prints it, like `UPDATE public.orders [1] (1, item 1, 1, NULL) -> (1, item 1, 101, NULL)`. |
+| Fields | `key`, `lsn`, `xid`, `new.<column>` and `old.<column>`, and for updates `changed` (the changed columns). |
+
+Search them on the Logs page, for example `{source=pg, table=public.orders, op=update}`.
+
+Some things to know:
+
+- Changes made while capture is stopped (the engine restarting, the
+  database or agent unreachable) are not recorded. Each start copies the
+  tables again and continues from the current WAL position. Turn on **Store
+  a snapshot on start** to also store every row of that copy (`op=snapshot`),
+  which gives you a fresh baseline after each gap.
+- The engine keeps a copy of each table in memory, so start with small and
+  medium tables.
+- Editing the connection (host, user, password) or the table list restarts
+  capture. To stop it, open **Capture** and click **Turn off**.
+- Capture works through [agents](/docs/hub/agents#change-capture-through-an-agent)
+  too.
+
+The `oredb capture` command does the same from a terminal; see the
+[CLI reference](/docs/oredb/cli#capture).
+
 ## Who sees what
 
 | Who | Sees |
 |---|---|
-| Anyone in the organization | The **Environments** page: connection names, database names, and the read-only and replication badges. |
+| Anyone in the organization | The **Environments** page: connection names, database names, the read-only, read-write and replication badges, and for a connection behind an agent the agent's name with an online or offline dot. |
 | People with `connection:create` or `connection:update` | Also host, port, user and SSL mode. |
 | People with `connection:use` | **Test** and **Console** buttons on each connection. The console's connection list shows name and database only. |
 | Nobody | The password. |

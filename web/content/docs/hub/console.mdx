@@ -131,7 +131,10 @@ The backslash commands are translated to catalog queries:
 
 - a connection with **Replication** turned on (see
   [Connections](/docs/hub/connections#replication-connections));
-- `oredb:wal` for `wal-dump`, or `oredb:mirror` for `mirror`.
+- `connection:use`, and `oredb:wal` for `wal-dump` or `oredb:mirror` for
+  `mirror`.
+
+They work on connections behind an [agent](/docs/hub/agents) too.
 
 ```text
 oredb wal-dump --limit 20

@@ -1,4 +1,10 @@
-# Ore Hub
+# Ore Hub (Next.js, replaced)
+
+> This Next.js app is the first version of Ore Hub. It has been replaced by
+> the Go server and Preact UI in [`hub/`](../hub/README.md), which is what
+> runs in production; `orehub import-pg` moves this app's data there. The
+> docs in `web/content/docs/` are still current: the new Hub serves them at
+> `/docs`. The rest of this file describes the old app.
 
 A web app for teams using Ore and oredb:
 

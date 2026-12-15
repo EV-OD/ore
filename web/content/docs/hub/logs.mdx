@@ -128,11 +128,10 @@ Errors come back as JSON with a status code:
 People with `logs:manage` set a number of days (1 to 3650) on
 **Ingest and retention**. Saving runs `oredb store retain` at once: every
 part whose newest event is older than that is deleted, and Ore Hub reports
-how many parts were dropped. Leave the field empty to keep everything.
+how many parts were dropped. After that, Ore Hub applies every
+organization's retention once an hour. Leave the field empty to keep everything.
 
 <Callout type="info">
-  Retention runs when you save the setting. Ore Hub doesn't run it on a
-  schedule yet, so save again later to drop parts that have expired since.
   Retention works on whole parts, so some events older than the limit can
   stay until their whole part has expired.
 </Callout>
@@ -140,3 +139,12 @@ how many parts were dropped. Leave the field empty to keep everything.
 The **Store** panel on the same page shows the number of events, streams
 and parts, bytes on disk, how much of that is bloom filters, and the oldest
 event.
+
+## Changes from databases
+
+[Change capture](/docs/hub/connections#change-capture) stores every committed
+row change of chosen tables here, with the labels `source=pg`, `db`, `table`
+and `op`. Search them like any other events, for example
+`{source=pg, table=public.orders, op=delete}`. Each organization's store is
+kept on the Ore engine machine in `HUB_DATA/orgs/<organization id>/logs`.
+Every search is recorded in the activity log as `logs`.
